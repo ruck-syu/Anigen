@@ -43,7 +43,7 @@ jobs:
       # The AniList provider tests call the live API, so only the offline ones
       # run here
       - name: Test
-        run: flutter test test/source_matcher_test.dart
+        run: flutter test test/source_matcher_test.dart test/playback_controller_test.dart
 
   android:
     runs-on: ubuntu-latest

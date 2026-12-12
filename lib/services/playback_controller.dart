@@ -33,10 +33,16 @@ class PlaybackController extends ChangeNotifier {
   PlaybackController._();
   static final PlaybackController instance = PlaybackController._();
 
+  @visibleForTesting
+  PlaybackController.withPlayer(Player player) {
+    _player = _bindPlayer(player);
+  }
+
   Player? _player;
   VideoController? _video;
+  Timer? _pausedAudioTimer;
 
-  Player get player => _player ??= _createPlayer();
+  Player get player => _player ??= _bindPlayer(Player());
   VideoController get video => _video ??= VideoController(player);
 
   LibraryTitle? title;
@@ -81,11 +87,31 @@ class PlaybackController extends ChangeNotifier {
   SkipInterval? skipAt(Duration position) =>
       skips.where((s) => s.contains(position)).firstOrNull;
 
-  Player _createPlayer() {
-    final player = Player();
+  Player _bindPlayer(Player player) {
     player.stream.position.listen(_onPosition);
     player.stream.playing.listen((playing) {
-      if (!playing) _saveProgress();
+      _pausedAudioTimer?.cancel();
+      if (playing) return;
+      _saveProgress();
+      if (!isActive || isLoading || kIsWeb) return;
+      if (defaultTargetPlatform != TargetPlatform.macOS &&
+          defaultTargetPlatform != TargetPlatform.android) {
+        return;
+      }
+      final native = player.platform;
+      if (native is! NativePlayer) return;
+      _pausedAudioTimer = Timer(const Duration(seconds: 2), () async {
+        if (player.state.playing) return;
+        if (defaultTargetPlatform == TargetPlatform.android &&
+            !player.state.completed) {
+          return;
+        }
+        try {
+          await native.command(['ao-reload']);
+        } catch (error) {
+          debugPrint('could not release paused audio output: $error');
+        }
+      });
     });
     player.stream.completed.listen((completed) {
       if (!completed || isLoading) return;
@@ -184,6 +210,7 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> _load(Episode episode) async {
+    _pausedAudioTimer?.cancel();
     final title = this.title!;
     final request = ++_request;
     this.episode = episode;
@@ -441,6 +468,7 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> close() async {
+    _pausedAudioTimer?.cancel();
     _saveProgress();
     _request++;
     title = null;
