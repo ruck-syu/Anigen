@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:anigen/screens/home_screen.dart';
-import 'package:anigen/providers/scraper_config_store.dart';
+import 'package:anigen/providers/scraper_store.dart';
 import 'package:anigen/services/anilist_account.dart';
 import 'package:anigen/services/app_update.dart';
 import 'package:anigen/services/episode_alerts.dart';
@@ -15,8 +15,8 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
 
-  // Pick up scraper fixes published in the repo without a new build
-  ScraperConfigStore.refresh();
+  // Pick up scraper updates published in the scraper repo without a new build
+  ScraperStore.refresh();
 
   // Watch history and My List, needed by the first screen
   await LibraryStore.instance.load();

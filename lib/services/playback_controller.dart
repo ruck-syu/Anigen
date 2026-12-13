@@ -254,6 +254,7 @@ class PlaybackController extends ChangeNotifier {
           httpHeaders: {
             if (stream['userAgent'] != null) 'User-Agent': stream['userAgent']!,
             if (stream['referer'] != null) 'Referer': stream['referer']!,
+            if (stream['origin'] != null) 'Origin': stream['origin']!,
           },
           start: start,
         ),
@@ -313,6 +314,7 @@ class PlaybackController extends ChangeNotifier {
               if (stream['userAgent'] != null)
                 'User-Agent': stream['userAgent']!,
               if (stream['referer'] != null) 'Referer': stream['referer']!,
+              if (stream['origin'] != null) 'Origin': stream['origin']!,
             },
           )
           .timeout(const Duration(seconds: 15));
