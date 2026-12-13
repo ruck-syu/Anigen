@@ -1,180 +1,79 @@
 import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
-/// The wordmark: the app icon's arched A, then "NIGEN" in Bebas Neue, with
-/// the A sized to the capitals. Shared by [AnigenLogo] and the intro.
-class Wordmark {
-  final Color color;
-  final TextPainter? _text;
-
-  /// Bebas Neue's capitals are 0.7 of its size
-  final double capHeight;
-  final double gap;
-
-  /// A dark halo, so it reads over bright artwork.
+class AnigenLogo extends StatelessWidget {
+  final double size;
   final bool shadow;
+  final double shine;
 
-  /// Only the A, as on the app icon.
-  final bool markOnly;
-
-  Wordmark({
-    required double fontSize,
-    required double letterSpacing,
-    required this.color,
+  const AnigenLogo({
+    super.key,
+    this.size = 28,
     this.shadow = false,
-    this.markOnly = false,
-  }) : capHeight = fontSize * 0.7,
-       gap = fontSize * 0.06 + letterSpacing,
-       _text = markOnly
-           ? null
-           : (TextPainter(
-               text: TextSpan(
-                 text: 'NIGEN',
-                 style: TextStyle(
-                   fontFamily: 'BebasNeue',
-                   fontSize: fontSize,
-                   letterSpacing: letterSpacing,
-                   height: 1,
-                   color: color,
-                   shadows: shadow ? _shadows : null,
-                 ),
-               ),
-               textDirection: TextDirection.ltr,
-             )..layout());
-
-  static const _shadows = [
-    Shadow(color: Colors.black, blurRadius: 2),
-    Shadow(color: Colors.black87, blurRadius: 10),
-  ];
-
-  // The A in assets/icon/anigen.svg, stroke included, is 37 x 40.5 units
-  double get unit => capHeight / 40.5;
-  double get aWidth => 37 * unit;
-
-  Size get size {
-    final text = _text;
-    return text == null
-        ? Size(capHeight, aWidth)
-        : Size(aWidth + gap + text.width, text.height);
-  }
-
-  void dispose() => _text?.dispose();
-}
-
-class WordmarkPainter extends CustomPainter {
-  final Wordmark wordmark;
-  final double opacity;
-
-  /// 0 lying on its side as on the icon, 1 upright.
-  final double turn;
-
-  /// 0 hidden behind the A, 1 in place.
-  final double slide;
-
-  WordmarkPainter({
-    required this.wordmark,
-    this.opacity = 1,
-    this.turn = 1,
-    this.slide = 1,
+    this.shine = 0,
   });
 
   @override
+  Widget build(BuildContext context) => Semantics(
+    image: true,
+    label: 'Anigen',
+    child: CustomPaint(
+      size: Size(size * 37 / 40.5, size),
+      painter: _MarkPainter(
+        Theme.of(context).colorScheme.primary,
+        shadow,
+        shine,
+      ),
+    ),
+  );
+}
+
+class _MarkPainter extends CustomPainter {
+  final Color color;
+  final bool shadow;
+  final double shine;
+
+  const _MarkPainter(this.color, this.shadow, this.shine);
+
+  @override
   void paint(Canvas canvas, Size size) {
-    final w = wordmark;
-    final text = w._text;
-    if (text == null) {
-      canvas.save();
-      canvas.translate(size.width / 2, size.height / 2);
-      canvas.rotate(-math.pi / 2);
-      _paintA(canvas);
-      canvas.restore();
-      return;
-    }
-    // The A starts in the middle and moves left as the letters come out,
-    // so the whole word ends up centred
-    final shift = (size.width - w.aWidth) / 2 * (1 - slide);
-    final aRight = shift + w.aWidth;
-
-    // The A: the icon's path, centred on its middle
     canvas.save();
-    canvas.translate(shift + w.aWidth / 2, size.height / 2);
-    canvas.rotate(-math.pi / 2 * (1 - turn));
-    // Starts near the size of the splash screen's icon, settles as it turns
-    canvas.scale(1.45 - 0.45 * turn);
-    _paintA(canvas);
-    canvas.restore();
-
-    // NIGEN, slid out from behind the A's right edge
-    if (slide <= 0) return;
-    final baseline = text.computeDistanceToActualBaseline(
-      TextBaseline.alphabetic,
-    );
-    // Capitals centred on the A
-    final top = (size.height - w.capHeight) / 2 - (baseline - w.capHeight);
-    final x = aRight + w.gap - (text.width + w.gap) * (1 - slide);
-    if (slide >= 1) {
-      text.paint(canvas, Offset(x, top));
-      return;
-    }
-    canvas.save();
-    canvas.clipRect(Rect.fromLTRB(aRight, -size.height, 1e6, size.height * 2));
-    canvas.saveLayer(
-      null,
-      Paint()
-        ..color = Colors.black.withValues(alpha: (slide * 2.5).clamp(0, 1)),
-    );
-    text.paint(canvas, Offset(x, top));
-    canvas.restore();
-    canvas.restore();
-  }
-
-  /// The icon's A, centred on the origin.
-  void _paintA(Canvas canvas) {
-    final u = wordmark.unit;
-    final a = Path()
-      ..moveTo(-14 * u, 20.25 * u)
-      ..lineTo(-14 * u, -1.75 * u)
-      ..arcTo(
-        Rect.fromCircle(center: Offset(0, -1.75 * u), radius: 14 * u),
-        math.pi,
-        math.pi,
-        false,
-      )
-      ..lineTo(14 * u, 20.25 * u)
-      ..moveTo(-14 * u, 7.25 * u)
-      ..lineTo(14 * u, 7.25 * u);
-    final stroke = Paint()
+    canvas.scale(size.height / 40.5);
+    final arch = Path()
+      ..moveTo(4.5, 40.5)
+      ..lineTo(4.5, 18.5)
+      ..arcTo(const Rect.fromLTWH(4.5, 4.5, 28, 28), math.pi, math.pi, false)
+      ..lineTo(32.5, 40.5)
+      ..moveTo(4.5, 27.5)
+      ..lineTo(32.5, 27.5);
+    final paint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 9 * u;
-    if (wordmark.shadow) {
-      for (final s in Wordmark._shadows) {
-        canvas.drawPath(
-          a,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 9 * u
-            ..color = s.color
-            ..maskFilter = MaskFilter.blur(BlurStyle.normal, s.blurSigma),
-        );
-      }
+      ..strokeWidth = 9;
+    if (shadow) {
+      canvas.drawPath(
+        arch,
+        paint
+          ..color = Colors.black87
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+      );
     }
-    canvas.drawPath(
-      a,
-      stroke
-        ..color = wordmark.color.withValues(alpha: wordmark.color.a * opacity),
-    );
+    paint
+      ..color = color
+      ..maskFilter = null;
+    if (shine > 0 && shine < 1) {
+      paint.shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [color, Color.lerp(color, Colors.white, 0.7)!, color],
+      ).createShader(Rect.fromLTWH(shine * 130 - 58, 8, 24, 24));
+    }
+    canvas.drawPath(arch, paint);
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(WordmarkPainter old) =>
-      old.wordmark.color != wordmark.color ||
-      old.wordmark.capHeight != wordmark.capHeight ||
-      old.wordmark.shadow != wordmark.shadow ||
-      old.wordmark.markOnly != wordmark.markOnly ||
-      old.opacity != opacity ||
-      (!wordmark.markOnly &&
-          (old.wordmark.gap != wordmark.gap ||
-              old.turn != turn ||
-              old.slide != slide));
+  bool shouldRepaint(_MarkPainter oldDelegate) =>
+      oldDelegate.color != color ||
+      oldDelegate.shadow != shadow ||
+      oldDelegate.shine != shine;
 }

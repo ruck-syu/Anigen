@@ -1,42 +1,68 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
-/// A version published by the Android workflow as a GitHub release.
+/// A version published by the release workflow as a GitHub release.
 class AppRelease {
   /// Like 1.6.2, from the v1.6.2 tag.
   final String version;
   final String name;
   final String notes;
 
-  /// The release on GitHub, for platforms that update by hand.
+  /// The release on GitHub, as a fallback or for manual download.
   final String pageUrl;
 
-  /// The APK for this device. Android only.
-  final String? apkUrl;
-  final int apkSize;
+  /// The platform installer asset (`.apk`, `.exe`, or `.dmg`).
+  final String? downloadUrl;
+  final int downloadSize;
+  final String? fileName;
 
-  /// The `sha256sum` file published next to the APK, if the release has one.
-  final String? apkSha256Url;
+  /// The `sha256sum` file published next to the installer, if the release has one.
+  final String? sha256Url;
 
   const AppRelease({
     required this.version,
     required this.name,
     required this.notes,
     required this.pageUrl,
-    this.apkUrl,
-    this.apkSize = 0,
-    this.apkSha256Url,
+    this.downloadUrl,
+    this.downloadSize = 0,
+    this.fileName,
+    this.sha256Url,
   });
+
+  bool get canInstall => downloadUrl != null;
 }
 
-/// Finds the latest release on GitHub. On Android it also downloads the APK
-/// for this device and hands it to the system installer; elsewhere the
-/// release page has the download.
+typedef _ShellExecuteWNative =
+    IntPtr Function(
+      IntPtr hwnd,
+      Pointer<Utf16> lpOperation,
+      Pointer<Utf16> lpFile,
+      Pointer<Utf16> lpParameters,
+      Pointer<Utf16> lpDirectory,
+      Int32 nShowCmd,
+    );
+typedef _ShellExecuteWDart =
+    int Function(
+      int hwnd,
+      Pointer<Utf16> lpOperation,
+      Pointer<Utf16> lpFile,
+      Pointer<Utf16> lpParameters,
+      Pointer<Utf16> lpDirectory,
+      int nShowCmd,
+    );
+
+/// Finds the latest release on GitHub, downloads and verifies the platform
+/// asset (SHA-256 when published), and installs it in place on Android,
+/// Windows, and macOS.
 class AppUpdate {
   static const _latestUrl =
       'https://api.github.com/repos/ruck-syu/Anigen/releases/latest';
@@ -117,7 +143,11 @@ class AppUpdate {
   }
 
   /// Whether updates install from inside the app.
-  static bool get isSupported => Platform.isAndroid;
+  static bool get isSupported =>
+      Platform.isAndroid || Platform.isMacOS || Platform.isWindows;
+
+  /// Whether installing an update restarts the app automatically.
+  static bool get restartsOnInstall => Platform.isMacOS || Platform.isWindows;
 
   /// Whether this build can tell if it's out of date: a release build, on a
   /// platform the workflow publishes.
@@ -127,13 +157,13 @@ class AppUpdate {
   static bool get hasReleases =>
       Platform.isAndroid || Platform.isMacOS || Platform.isWindows;
 
-  /// Called when the system installer gives up, with its reason.
+  /// Called when the Android system installer gives up, with its reason.
   static void Function(String message)? onInstallFailed;
 
   static bool _listening = false;
 
   static void listenForInstallStatus() {
-    if (!isSupported || _listening || onInstallFailed == null) return;
+    if (!Platform.isAndroid || _listening || onInstallFailed == null) return;
     _listening = true;
 
     _channel.setMethodCallHandler((call) async {
@@ -177,6 +207,29 @@ class AppUpdate {
     } finally {
       client.close();
     }
+
+    final abis = Platform.isAndroid
+        ? (await _channel.invokeListMethod<String>('abis') ?? const <String>[])
+        : const <String>[];
+    final platform = Platform.isAndroid
+        ? 'android'
+        : Platform.isWindows
+        ? 'windows'
+        : Platform.isMacOS
+        ? 'macos'
+        : 'other';
+
+    return parseRelease(json, platform: platform, androidAbis: abis);
+  }
+
+  /// Parses a GitHub release JSON payload for [platform] (`android`, `windows`,
+  /// or `macos`). Returns null if the release has no compatible installer.
+  @visibleForTesting
+  static AppRelease? parseRelease(
+    Map<String, dynamic> json, {
+    required String platform,
+    List<String> androidAbis = const [],
+  }) {
     // Tags look like v1.6.2; anything else isn't a release we can compare
     final tag = json['tag_name'] as String? ?? '';
     final version = _parse(tag);
@@ -190,6 +243,7 @@ class AppUpdate {
               .whereType<Map<String, dynamic>>())
         if (asset['name'] case final String name)
           (
+            rawName: name,
             name: name.toLowerCase(),
             url: _releaseUri(asset['browser_download_url']),
             size: asset['size'] as int? ?? 0,
@@ -198,40 +252,43 @@ class AppUpdate {
     final assets = [
       for (final asset in releaseAssets)
         if (asset.url case final url?)
-          (name: asset.name, url: url, size: asset.size),
+          (
+            rawName: asset.rawName,
+            name: asset.name,
+            url: url,
+            size: asset.size,
+          ),
     ];
-    final desktopExtension = Platform.isWindows
-        ? '.exe'
-        : Platform.isMacOS
-        ? '.dmg'
-        : null;
-    if (desktopExtension != null &&
-        !assets.any((asset) => asset.name.endsWith(desktopExtension))) {
+
+    ({String rawName, String name, Uri url, int size})? chosen;
+    if (platform == 'android') {
+      for (final abi in androidAbis) {
+        chosen = assets.where((a) => a.name.endsWith('-$abi.apk')).firstOrNull;
+        if (chosen != null) break;
+      }
+      chosen ??= assets
+          .where((a) => a.name.endsWith('.apk') && !_abiSuffix.hasMatch(a.name))
+          .firstOrNull;
+    } else if (platform == 'windows') {
+      chosen =
+          assets.where((a) => a.name.endsWith('-setup.exe')).firstOrNull ??
+          assets.where((a) => a.name.endsWith('.exe')).firstOrNull;
+    } else if (platform == 'macos') {
+      chosen = assets.where((a) => a.name.endsWith('.dmg')).firstOrNull;
+    } else {
       return null;
     }
 
-    ({String name, Uri url, int size})? apk;
-    Uri? checksumUrl;
-    if (Platform.isAndroid) {
-      final abis = await _channel.invokeListMethod<String>('abis') ?? const [];
-      for (final abi in abis) {
-        apk = assets.where((a) => a.name.endsWith('-$abi.apk')).firstOrNull;
-        if (apk != null) break;
-      }
-      apk ??= assets
-          .where((a) => a.name.endsWith('.apk') && !_abiSuffix.hasMatch(a.name))
-          .firstOrNull;
-      // Nothing this device can install
-      if (apk == null) return null;
+    if (chosen == null) return null;
 
-      final checksumName = '${apk.name}.sha256';
-      final checksum = releaseAssets
-          .where((a) => a.name == checksumName)
-          .firstOrNull;
-      if (checksum != null) {
-        checksumUrl = checksum.url;
-        if (checksumUrl == null) throw Exception('invalid APK checksum URL');
-      }
+    Uri? checksumUrl;
+    final checksumName = '${chosen.name}.sha256';
+    final checksum = releaseAssets
+        .where((a) => a.name == checksumName)
+        .firstOrNull;
+    if (checksum != null) {
+      checksumUrl = checksum.url;
+      if (checksumUrl == null) throw Exception('invalid checksum URL');
     }
 
     return AppRelease(
@@ -239,24 +296,38 @@ class AppUpdate {
       name: json['name'] as String? ?? tag,
       notes: (json['body'] as String? ?? '').trim(),
       pageUrl: page,
-      apkUrl: apk?.url.toString(),
-      apkSize: apk?.size ?? 0,
-      apkSha256Url: checksumUrl?.toString(),
+      downloadUrl: chosen.url.toString(),
+      downloadSize: chosen.size,
+      fileName: chosen.rawName,
+      sha256Url: checksumUrl?.toString(),
     );
   }
 
-  /// Downloads [release]'s APK, reporting progress from 0 to 1, and returns
-  /// the file.
+  static String _localFileName(AppRelease release) {
+    final name = release.fileName?.toLowerCase() ?? '';
+    if (name.endsWith('.exe')) return 'anigen-update-setup.exe';
+    if (name.endsWith('.dmg')) return 'anigen-update.dmg';
+    return 'anigen-update.apk';
+  }
+
+  /// Downloads [release]'s installer, verifies its size and optional SHA-256
+  /// checksum, reports progress from 0 to 1, and returns the local file.
   static Future<File> download(
     AppRelease release, {
     void Function(double progress)? onProgress,
   }) async {
-    final url = _releaseUri(release.apkUrl);
-    if (url == null) throw Exception('invalid APK download URL');
-    final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/anigen-update.apk');
+    final url = _releaseUri(release.downloadUrl);
+    if (url == null) throw Exception('invalid update download URL');
+    final tempRoot = await getTemporaryDirectory();
+    final updateDir = Directory(
+      '${tempRoot.path}${Platform.pathSeparator}anigen-update',
+    );
+    await updateDir.create(recursive: true);
+    final file = File(
+      '${updateDir.path}${Platform.pathSeparator}${_localFileName(release)}',
+    );
     final part = File('${file.path}.part');
-    if (_downloading) throw Exception('an APK download is already in progress');
+    if (_downloading) throw Exception('an update download is already running');
     final client = http.Client();
     _downloading = true;
     try {
@@ -269,8 +340,8 @@ class AppUpdate {
       if (response.statusCode != 200) {
         throw Exception('download failed (${response.statusCode})');
       }
-      final total = release.apkSize > 0
-          ? release.apkSize
+      final total = release.downloadSize > 0
+          ? release.downloadSize
           : response.contentLength ?? 0;
       final sink = part.openWrite();
       var received = 0;
@@ -286,14 +357,15 @@ class AppUpdate {
         await sink.close();
       }
       if (total > 0 && received != total) {
-        throw Exception('APK download size did not match the expected size');
+        throw Exception('download size did not match the expected size');
       }
       if (expectedSha256 != null) {
         final digest = await sha256.bind(part.openRead()).first;
         if (digest.toString() != expectedSha256) {
-          throw Exception('APK checksum did not match the release');
+          throw Exception('checksum did not match the release');
         }
       }
+      if (await file.exists()) await file.delete();
       return await part.rename(file.path);
     } catch (_) {
       if (await part.exists()) await part.delete();
@@ -304,15 +376,15 @@ class AppUpdate {
     }
   }
 
-  /// The APK's SHA-256 from the release's `.sha256` file, or null for older
-  /// releases published without one.
+  /// The installer's SHA-256 from the release's `.sha256` file, or null for
+  /// older releases published without one.
   static Future<String?> _expectedSha256(
     http.Client client,
     AppRelease release,
   ) async {
-    if (release.apkSha256Url == null) return null;
-    final url = _releaseUri(release.apkSha256Url);
-    if (url == null) throw Exception('invalid APK checksum URL');
+    if (release.sha256Url == null) return null;
+    final url = _releaseUri(release.sha256Url);
+    if (url == null) throw Exception('invalid checksum URL');
     final response = await _get(client, url);
     if (response.statusCode != 200) {
       throw Exception('checksum download failed (${response.statusCode})');
@@ -321,22 +393,319 @@ class AppUpdate {
     // sha256sum writes "<hex>  <file name>"
     final hash = body.trim().split(RegExp(r'\s+')).first.toLowerCase();
     if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
-      throw Exception('invalid APK checksum file');
+      throw Exception('invalid checksum file');
     }
     return hash;
   }
 
-  /// Whether Android lets this app install APKs. If not, [openInstallSettings]
-  /// takes the user to the switch.
-  static Future<bool> canInstall() async =>
-      await _channel.invokeMethod<bool>('canInstall') ?? false;
+  /// Whether this platform lets the app start an install without opening
+  /// system settings first.
+  static Future<bool> canInstall() async {
+    if (Platform.isAndroid) {
+      return await _channel.invokeMethod<bool>('canInstall') ?? false;
+    }
+    return Platform.isMacOS || Platform.isWindows;
+  }
 
-  static Future<void> openInstallSettings() =>
-      _channel.invokeMethod('openInstallSettings');
+  static Future<void> openInstallSettings() async {
+    if (Platform.isAndroid) {
+      await _channel.invokeMethod('openInstallSettings');
+    }
+  }
 
-  /// Starts the system install; Android asks the user to confirm.
-  static Future<void> install(File apk) async {
-    listenForInstallStatus();
-    await _channel.invokeMethod('install', {'path': apk.path});
+  /// Installs a downloaded update package.
+  /// - Android: hands the APK to the system installer.
+  /// - Windows: launches the Inno Setup installer silently via `ShellExecuteW`
+  ///   (handling UAC automatically) and exits so it can replace and relaunch.
+  /// - macOS: mounts the DMG, spawns a detached atomic updater script using
+  ///   `ditto`, and exits so it replaces the `.app` bundle and relaunches.
+  static Future<void> install(File packageFile) async {
+    if (Platform.isAndroid) {
+      listenForInstallStatus();
+      await _channel.invokeMethod('install', {'path': packageFile.path});
+      return;
+    }
+    if (Platform.isWindows) {
+      await _installWindows(packageFile);
+      return;
+    }
+    if (Platform.isMacOS) {
+      await _installMacOS(packageFile);
+      return;
+    }
+    throw Exception('in-app updates are not supported on this platform');
+  }
+
+  static Future<void> _installWindows(File installer) async {
+    if (!await installer.exists()) {
+      throw Exception('downloaded installer is missing');
+    }
+    final shell32 = DynamicLibrary.open('shell32.dll');
+    final shellExecuteW = shell32
+        .lookupFunction<_ShellExecuteWNative, _ShellExecuteWDart>(
+          'ShellExecuteW',
+        );
+
+    final op = 'open'.toNativeUtf16();
+    final file = installer.path.toNativeUtf16();
+    final params = '/SILENT /CLOSEAPPLICATIONS /NORESTART /relaunch=1'
+        .toNativeUtf16();
+    final dir = installer.parent.path.toNativeUtf16();
+    try {
+      // SW_SHOWNORMAL = 1; return value > 32 indicates success.
+      final result = shellExecuteW(0, op, file, params, dir, 1);
+      if (result <= 32) {
+        if (result == 5) {
+          throw Exception('update cancelled or blocked by permissions');
+        }
+        throw Exception('couldn\'t launch installer (code $result)');
+      }
+    } finally {
+      calloc.free(op);
+      calloc.free(file);
+      calloc.free(params);
+      calloc.free(dir);
+    }
+
+    // Release locks on anigen.exe and DLLs so Inno Setup upgrades in place.
+    exit(0);
+  }
+
+  /// Finds the `.app` bundle to replace on macOS from [resolvedExecutable].
+  /// Redirects `/Volumes/...` (running straight from a DMG) and
+  /// `/private/var/folders/...` (App Translocation) to `/Applications/Anigen.app`.
+  @visibleForTesting
+  static String? resolveMacOSAppTarget(String resolvedExecutable) {
+    var current = Directory(resolvedExecutable).parent;
+    String? appPath;
+    while (true) {
+      if (current.path.endsWith('.app')) {
+        appPath = current.path;
+        break;
+      }
+      final parent = current.parent;
+      if (parent.path == current.path) break;
+      current = parent;
+    }
+    if (appPath == null) return null;
+    if (appPath.startsWith('/Volumes/') ||
+        appPath.startsWith('/private/var/folders/') ||
+        appPath.startsWith('/var/folders/')) {
+      return '/Applications/Anigen.app';
+    }
+    return appPath;
+  }
+
+  @visibleForTesting
+  static String posixShellQuote(String value) =>
+      "'${value.replaceAll("'", "'\\''")}'";
+
+  @visibleForTesting
+  static String appleScriptQuote(String value) => value
+      .replaceAll('\\', '\\\\')
+      .replaceAll('"', '\\"');
+
+  /// Detached POSIX shell script that waits for the running PID to exit,
+  /// copies the new `.app` with `ditto`, atomically swaps it with rollback,
+  /// detaches the mounted DMG, cleans temp files, and relaunches the app.
+  @visibleForTesting
+  static const String macOSUpdateScript = r'''#!/bin/sh
+set -eu
+
+PID="$1"
+SRC_APP="$2"
+TARGET_APP="$3"
+MOUNT_DIR="$4"
+WORK_DIR="$5"
+LAUNCH_UID="${6:-}"
+
+TARGET_DIR="$(dirname "$TARGET_APP")"
+APP_NAME="$(basename "$TARGET_APP")"
+STAGE_APP="$TARGET_DIR/.${APP_NAME}.new.$$"
+BACKUP_APP="$TARGET_DIR/.${APP_NAME}.old.$$"
+
+cleanup() {
+  rm -rf "$STAGE_APP" 2>/dev/null || true
+  if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
+    /usr/bin/hdiutil detach "$MOUNT_DIR" -force -quiet 2>/dev/null || true
+  fi
+  if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+    rm -rf "$WORK_DIR" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+# Wait up to 30 seconds for the current Anigen process to exit.
+if [ "$PID" -gt 0 ] 2>/dev/null; then
+  i=0
+  while kill -0 "$PID" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -ge 150 ]; then
+      exit 1
+    fi
+    sleep 0.2
+  done
+fi
+
+mkdir -p "$TARGET_DIR"
+/usr/bin/ditto "$SRC_APP" "$STAGE_APP"
+/usr/bin/xattr -dr com.apple.quarantine "$STAGE_APP" 2>/dev/null || true
+
+if [ -e "$TARGET_APP" ]; then
+  mv "$TARGET_APP" "$BACKUP_APP"
+fi
+
+if ! mv "$STAGE_APP" "$TARGET_APP"; then
+  if [ -e "$BACKUP_APP" ]; then
+    mv "$BACKUP_APP" "$TARGET_APP" || true
+  fi
+  exit 1
+fi
+
+rm -rf "$BACKUP_APP" 2>/dev/null || true
+
+if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
+  /usr/bin/hdiutil detach "$MOUNT_DIR" -force -quiet 2>/dev/null || true
+fi
+
+if [ "$(id -u)" -eq 0 ] && [ -n "$LAUNCH_UID" ]; then
+  /bin/launchctl asuser "$LAUNCH_UID" /usr/bin/open "$TARGET_APP"
+else
+  /usr/bin/open "$TARGET_APP"
+fi
+''';
+
+  static Future<bool> _isDirectoryWritable(Directory dir) async {
+    try {
+      if (!await dir.exists()) return false;
+      final probe = File(
+        '${dir.path}/.anigen-write-probe-$pid-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      await probe.writeAsBytes(const [], flush: true);
+      await probe.delete();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> _installMacOS(File dmg) async {
+    final targetApp = resolveMacOSAppTarget(Platform.resolvedExecutable);
+    if (targetApp == null) {
+      throw Exception('in-app updates only work from an installed app bundle');
+    }
+
+    final workDir = Directory(
+      '${dmg.parent.path}/apply-$pid-${DateTime.now().millisecondsSinceEpoch}',
+    );
+    final mountDir = Directory('${workDir.path}/mnt');
+    await mountDir.create(recursive: true);
+
+    var mounted = false;
+    Future<void> cleanUpOnError() async {
+      if (mounted) {
+        try {
+          await Process.run('/usr/bin/hdiutil', [
+            'detach',
+            mountDir.path,
+            '-force',
+            '-quiet',
+          ]);
+        } catch (_) {}
+      }
+      try {
+        if (await workDir.exists()) await workDir.delete(recursive: true);
+      } catch (_) {}
+    }
+
+    try {
+      final attach = await Process.run('/usr/bin/hdiutil', [
+        'attach',
+        '-nobrowse',
+        '-readonly',
+        '-mountpoint',
+        mountDir.path,
+        dmg.path,
+      ]);
+      if (attach.exitCode != 0) {
+        final detail = attach.stderr.toString().trim();
+        throw Exception(
+          detail.isEmpty ? 'couldn\'t mount disk image' : detail,
+        );
+      }
+      mounted = true;
+
+      Directory? sourceApp;
+      await for (final entity in mountDir.list(followLinks: false)) {
+        if (entity is Directory && entity.path.endsWith('.app')) {
+          final plist = File('${entity.path}/Contents/Info.plist');
+          if (await plist.exists()) {
+            sourceApp = entity;
+            if (entity.path.endsWith('/Anigen.app')) break;
+          }
+        }
+      }
+      if (sourceApp == null) {
+        throw Exception('disk image did not contain Anigen.app');
+      }
+
+      final scriptFile = File('${workDir.path}/apply-update.sh');
+      await scriptFile.writeAsString(macOSUpdateScript, flush: true);
+
+      final uidResult = await Process.run('/usr/bin/id', ['-u']);
+      final currentUid = uidResult.exitCode == 0
+          ? uidResult.stdout.toString().trim()
+          : '';
+
+      final targetDir = Directory(targetApp).parent;
+      final writable = await _isDirectoryWritable(targetDir);
+
+      if (writable) {
+        await Process.start(
+          '/bin/sh',
+          [
+            scriptFile.path,
+            '$pid',
+            sourceApp.path,
+            targetApp,
+            mountDir.path,
+            workDir.path,
+            currentUid,
+          ],
+          mode: ProcessStartMode.detached,
+        );
+      } else {
+        // Non-writable destination (e.g. root-owned /Applications): request
+        // elevation via macOS's native Touch ID / password dialog and spawn
+        // the updater detached so osascript returns before we exit.
+        final shellCmd = [
+          '/usr/bin/nohup',
+          '/bin/sh',
+          posixShellQuote(scriptFile.path),
+          '$pid',
+          posixShellQuote(sourceApp.path),
+          posixShellQuote(targetApp),
+          posixShellQuote(mountDir.path),
+          posixShellQuote(workDir.path),
+          posixShellQuote(currentUid),
+          '>/dev/null 2>&1 &',
+        ].join(' ');
+        final auth = await Process.run('/usr/bin/osascript', [
+          '-e',
+          'do shell script "${appleScriptQuote(shellCmd)}" '
+              'with prompt "Anigen needs administrator permission to update." '
+              'with administrator privileges',
+        ]);
+        if (auth.exitCode != 0) {
+          throw Exception('administrator permission is required to update');
+        }
+      }
+
+      // Let the detached script replace the app bundle and relaunch Anigen.
+      exit(0);
+    } catch (_) {
+      await cleanUpOnError();
+      rethrow;
+    }
   }
 }

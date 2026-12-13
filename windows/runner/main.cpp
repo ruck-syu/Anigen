@@ -30,6 +30,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!window.Create(L"Anigen", origin, size)) {
     return EXIT_FAILURE;
   }
+  RECT work_area{};
+  if (::SystemParametersInfo(SPI_GETWORKAREA, 0, &work_area, 0)) {
+    const int width = work_area.right - work_area.left;
+    const int height = work_area.bottom - work_area.top;
+    const int margin_x = width / 20;
+    const int margin_y = height / 20;
+    ::SetWindowPos(window.GetHandle(), nullptr, work_area.left + margin_x,
+                   work_area.top + margin_y, width - 2 * margin_x,
+                   height - 2 * margin_y, SWP_NOZORDER | SWP_NOACTIVATE);
+  }
   window.SetQuitOnClose(true);
 
   ::MSG msg;

@@ -29,7 +29,7 @@ class AniListListScreen extends StatelessWidget {
               : statuses.indexOf(initialStatus!).clamp(0, statuses.length - 1),
           child: Scaffold(
             appBar: AppBar(
-              title: const Text('anilist list'),
+              title: const Text('AniList'),
               bottom: TabBar(
                 isScrollable: true,
                 tabAlignment: TabAlignment.start,
@@ -46,7 +46,7 @@ class AniListListScreen extends StatelessWidget {
             body: TabBarView(
               children: [
                 for (final status in statuses)
-                  _EntryGrid(entries: byStatus[status]!),
+                  AniListEntryGrid(entries: byStatus[status]!),
               ],
             ),
           ),
@@ -56,10 +56,10 @@ class AniListListScreen extends StatelessWidget {
   }
 }
 
-class _EntryGrid extends StatelessWidget {
+class AniListEntryGrid extends StatelessWidget {
   final List<AniListEntry> entries;
 
-  const _EntryGrid({required this.entries});
+  const AniListEntryGrid({super.key, required this.entries});
 
   @override
   Widget build(BuildContext context) {
@@ -93,7 +93,10 @@ class _EntryGrid extends StatelessWidget {
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: columns,
         // Poster, two lines of title and the progress line.
-        mainAxisExtent: itemWidth * 3 / 2 + 62,
+        mainAxisExtent:
+            itemWidth * 3 / 2 +
+            10 +
+            MediaQuery.textScalerOf(context).scale(14) * 4,
         crossAxisSpacing: spacing,
         mainAxisSpacing: 14,
       ),

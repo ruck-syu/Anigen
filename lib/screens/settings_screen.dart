@@ -6,11 +6,13 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:anigen/providers/anilist_client.dart';
-import 'package:anigen/providers/scraper_config.dart';
-import 'package:anigen/providers/scraper_config_store.dart';
+import 'package:anigen/providers/anime_provider.dart';
+import 'package:anigen/providers/scraper_manifest.dart';
+import 'package:anigen/providers/scraper_store.dart';
 import 'package:anigen/services/app_update.dart';
 import 'package:anigen/services/episode_alerts.dart';
 import 'package:anigen/services/library_store.dart';
+import 'package:anigen/services/persistent_caches.dart';
 import 'package:anigen/widgets/title_cards.dart';
 import 'package:anigen/widgets/update_dialog.dart';
 
@@ -26,7 +28,9 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _library = LibraryStore.instance;
-  ScraperConfig? _config;
+  ScraperBundle? _scraper;
+  String? _scraperRepoUrl;
+  bool _scraperLoaded = false;
   bool _isUpdating = false;
   bool _isCheckingApp = false;
   bool _isTogglingAlerts = false;
@@ -38,7 +42,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _loadConfig();
+    _loadScraper();
     _measureCache();
   }
 
@@ -96,11 +100,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Future<void> _loadConfig() async {
-    final config = await ScraperConfigStore.get();
+  Future<void> _loadScraper() async {
+    var bundle = await ScraperStore.getCached();
+    final repoUrl = await ScraperStore.getRepoUrl();
+    if (bundle == null) {
+      final result = await ScraperStore.refresh();
+      bundle = result.bundle ?? await ScraperStore.getCached();
+    }
     if (mounted) {
       setState(() {
-        _config = config;
+        _scraper = bundle;
+        _scraperRepoUrl = repoUrl;
+        _scraperLoaded = true;
       });
     }
   }
@@ -109,13 +120,115 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _isUpdating = true;
     });
-    final updated = await ScraperConfigStore.refresh();
-    await _loadConfig();
+    final result = await ScraperStore.refresh(force: true);
+    await _loadScraper();
     if (!mounted) return;
     setState(() {
       _isUpdating = false;
     });
-    _snack(updated ? 'scraper updated' : 'scraper is up to date');
+    switch (result.status) {
+      case ScraperRefreshStatus.updated:
+        final v = result.bundle?.entry.version;
+        _snack(v != null ? 'scraper updated to v$v' : 'scraper updated');
+      case ScraperRefreshStatus.upToDate:
+        _snack('scraper is up to date');
+      case ScraperRefreshStatus.failed:
+        _snack('couldn\'t update scraper: ${result.error ?? 'unknown error'}');
+    }
+  }
+
+  Future<void> _selectScraper(String scraperId) async {
+    setState(() => _isUpdating = true);
+    final result = await ScraperStore.selectScraper(scraperId);
+    await _loadScraper();
+    if (!mounted) return;
+    setState(() => _isUpdating = false);
+    if (result.status == ScraperRefreshStatus.failed) {
+      _snack('couldn\'t switch scraper: ${result.error ?? 'unknown error'}');
+    } else {
+      _snack('switched to ${result.bundle?.entry.name.toLowerCase() ?? scraperId}');
+    }
+  }
+
+  Future<void> _editScraperRepo() async {
+    final currentUrl = _scraperRepoUrl ?? ScraperStore.defaultManifestUrl;
+    final isDefault = currentUrl == ScraperStore.defaultManifestUrl;
+    final controller = TextEditingController(
+      text: isDefault
+          ? ScraperBundle.displayRepoLabel(currentUrl)
+          : currentUrl,
+    );
+
+    final action = await showDialog<({bool reset, String url})>(
+      context: context,
+      useRootNavigator: true,
+      builder: (context) => AlertDialog(
+        title: const Text('scraper repository'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'enter a github repo (owner/repo or url) or a direct link to '
+                'manifest.json.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                autocorrect: false,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  hintText: 'ruck-syu/anigen-scrapers',
+                  border: OutlineInputBorder(),
+                ),
+                onSubmitted: (value) =>
+                    Navigator.of(context).pop((reset: false, url: value)),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (!isDefault)
+            TextButton(
+              onPressed: () =>
+                  Navigator.of(context).pop((reset: true, url: '')),
+              child: const Text('reset'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(
+              context,
+            ).pop((reset: false, url: controller.text)),
+            child: const Text('save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (action == null || !mounted) return;
+
+    setState(() => _isUpdating = true);
+    final result = await ScraperStore.setRepoUrl(
+      action.reset ? null : action.url,
+    );
+    await _loadScraper();
+    if (!mounted) return;
+    setState(() => _isUpdating = false);
+
+    if (result.status == ScraperRefreshStatus.failed) {
+      _snack('couldn\'t load repo: ${result.error ?? 'unknown error'}');
+    } else if (action.reset) {
+      _snack('reset to default scraper repository');
+    } else {
+      _snack('scraper repository updated');
+    }
   }
 
   Future<void> _toggleAlerts(bool on) async {
@@ -137,23 +250,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  /// The temporary directory is the app's own on Android and in the macOS
-  /// sandbox. On Windows it's shared, so it's left alone.
-  static bool get _ownsTempDir => Platform.isAndroid || Platform.isMacOS;
+  /// The temporary directory is the app's own on Android. On macOS (unsandboxed)
+  /// and Windows it's shared across apps, so it's left alone.
+  static bool get _ownsTempDir => Platform.isAndroid;
 
+  /// Artwork and skip times kept across launches, plus the temporary
+  /// directory where it's the app's own.
   Future<void> _measureCache() async {
-    if (!_ownsTempDir) return;
     var bytes = 0;
     try {
-      final dir = await getTemporaryDirectory();
-      await for (final entity in dir.list(
-        recursive: true,
-        followLinks: false,
-      )) {
-        if (entity is File) bytes += await entity.length();
+      bytes += await PersistentCaches.sizeBytes();
+    } catch (_) {}
+    if (_ownsTempDir) {
+      try {
+        final dir = await getTemporaryDirectory();
+        await for (final entity in dir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File) bytes += await entity.length();
+        }
+      } catch (_) {
+        // Files can vanish mid-walk; whatever was counted will do
       }
-    } catch (_) {
-      // Files can vanish mid-walk; whatever was counted will do
     }
     if (mounted) setState(() => _cacheBytes = bytes);
   }
@@ -161,8 +280,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _clearCache() async {
     final ok = await _confirm(
       'clear cache?',
-      'artwork and anilist data load again as you browse. your list and '
-          'history stay.',
+      'artwork, skip times and anilist data load again as you browse. your '
+          'list and history stay.',
       'clear',
     );
     if (!ok) return;
@@ -170,6 +289,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ..clear()
       ..clearLiveImages();
     AniListClient.instance.clearCache();
+    AnimeProvider.clearCache();
+    // Artwork and skip times on disk; downloads still running don't write
+    // back afterwards
+    await PersistentCaches.clear();
     if (_ownsTempDir) {
       try {
         final dir = await getTemporaryDirectory();
@@ -217,7 +340,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final config = _config;
+    final scraper = _scraper;
     final width = MediaQuery.sizeOf(context).width;
     // Centred column on big screens; full-width switches read badly there
     final padding = width >= wideWidth
@@ -257,7 +380,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: const Text('settings')),
+      appBar: AppBar(
+        title: Text(
+          'Settings',
+          style: Theme.of(context).textTheme.headlineMedium,
+        ),
+      ),
       body: ListenableBuilder(
         listenable: _library,
         builder: (context, _) => ListView(
@@ -345,9 +473,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 leading: const Icon(Icons.system_update_alt),
                 title: const Text('scraper'),
                 subtitle: Text(
-                  config == null
+                  !_scraperLoaded
                       ? 'loading...'
-                      : '${Uri.parse(config.baseUrl).host} · v${config.configVersion}',
+                      : scraper == null
+                      ? 'not downloaded yet · tap refresh'
+                      : '${scraper.entry.name.toLowerCase()} · '
+                            '${scraper.entry.host} · v${scraper.entry.version}',
                 ),
                 trailing: _isUpdating
                     ? spinner
@@ -356,6 +487,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         tooltip: 'check for update',
                         onPressed: _checkForUpdate,
                       ),
+              ),
+              if (scraper != null && scraper.manifest.scrapers.length > 1)
+                _ChoiceTile<String>(
+                  icon: Icons.swap_horiz,
+                  title: 'active scraper',
+                  value: scraper.entry.id,
+                  choices: {
+                    for (final s in scraper.manifest.scrapers)
+                      s.id: '${s.name} (${s.host})',
+                  },
+                  onChanged: _selectScraper,
+                ),
+              ListTile(
+                leading: const Icon(Icons.link),
+                title: const Text('scraper repository'),
+                subtitle: Text(
+                  _scraperRepoUrl == null
+                      ? 'loading...'
+                      : ScraperBundle.displayRepoLabel(_scraperRepoUrl!),
+                ),
+                trailing: const Icon(Icons.edit_outlined, size: 18),
+                onTap: _isUpdating ? null : _editScraperRepo,
               ),
             ]),
             ...section('storage', [

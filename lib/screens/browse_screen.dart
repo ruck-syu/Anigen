@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'package:anigen/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:anigen/models/anilist_media.dart';
 import 'package:anigen/providers/anilist_provider.dart';
 import 'package:anigen/screens/genre_anime_screen.dart';
 import 'package:anigen/services/library_store.dart';
+import 'package:anigen/widgets/hero_artwork.dart';
 import 'package:anigen/widgets/title_cards.dart';
 
 /// Home tab: featured titles up top, then rows of shows.
 class BrowseScreen extends StatefulWidget {
-  const BrowseScreen({super.key});
+  final ValueChanged<AniListHomeFeed>? onFeed;
+  const BrowseScreen({super.key, this.onFeed});
 
   @override
   State<BrowseScreen> createState() => _BrowseScreenState();
@@ -33,7 +37,9 @@ class _BrowseScreenState extends State<BrowseScreen> {
   void initState() {
     super.initState();
     _scroll.addListener(() {
-      _barOpacity.value = (_scroll.offset / 200).clamp(0.0, 1.0);
+      final remaining = featureHeight(context) - _scroll.offset;
+      final barHeight = MediaQuery.paddingOf(context).top + kToolbarHeight;
+      _barOpacity.value = ((barHeight + 100 - remaining) / 100).clamp(0.0, 1.0);
     });
     _loadData();
   }
@@ -47,24 +53,19 @@ class _BrowseScreenState extends State<BrowseScreen> {
 
   /// Every row comes from a single AniList request, so the whole page
   /// arrives at once instead of trickling in one call at a time.
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool refresh = false}) async {
     setState(() {
       _isLoading = true;
       _error = null;
     });
     try {
-      final feed = await _anilist.getHomeFeed();
-      if (!mounted) return;
-      setState(() {
-        _season = feed.season;
-        _top = feed.top;
-        _airing = feed.airing;
-        _popular = feed.popular;
-        _movies = feed.movies;
-        _upcoming = feed.upcoming;
-        _genres = feed.genres;
-        _isLoading = false;
-      });
+      final feed = await _anilist.getHomeFeed(
+        refresh: refresh,
+        // An hour-old feed shows at once; the fresh one swaps in here,
+        // leaving the scroll position alone
+        onUpdate: _showFeed,
+      );
+      _showFeed(feed);
     } catch (e) {
       debugPrint('browse: $e');
       if (!mounted) return;
@@ -73,6 +74,22 @@ class _BrowseScreenState extends State<BrowseScreen> {
         _isLoading = false;
       });
     }
+  }
+
+  void _showFeed(AniListHomeFeed feed) {
+    if (!mounted) return;
+    widget.onFeed?.call(feed);
+    setState(() {
+      _season = feed.season;
+      _top = feed.top;
+      _airing = feed.airing;
+      _popular = feed.popular;
+      _movies = feed.movies;
+      _upcoming = feed.upcoming;
+      _genres = feed.genres;
+      _isLoading = false;
+      _error = null;
+    });
   }
 
   List<AniListMedia> get _featured {
@@ -89,17 +106,19 @@ class _BrowseScreenState extends State<BrowseScreen> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final wide = width >= wideWidth;
-    // The rail carries the logo once there is one.
-    final hasRail =
-        MediaQueryData.fromView(View.of(context)).size.width >= mediumWidth;
-    final padding = wide ? 24.0 : 16.0;
-    final posterWidth = width >= 1200
-        ? 160.0
-        : wide
-        ? 140.0
+    final wide = width >= mediumWidth;
+    final phone =
+        MediaQueryData.fromView(View.of(context)).size.width < mediumWidth;
+    final padding = pageGutter(width);
+    final columns = (width / 170).round().clamp(4, 12);
+    final posterWidth = wide
+        ? (width - 2 * padding - (columns - 1) * 10) / columns
         : 112.0;
-    final posterRowHeight = posterWidth * 3 / 2 + 42;
+    final posterRowHeight =
+        posterWidth * 1.5 +
+        8 +
+        MediaQuery.textScalerOf(context).scale(13) * 2.7;
+    final featured = _featured;
     final nothingLoaded =
         !_isLoading &&
         _error != null &&
@@ -114,145 +133,166 @@ class _BrowseScreenState extends State<BrowseScreen> {
             _ErrorState(error: _error!, onRetry: _loadData)
           else
             RefreshIndicator(
-              onRefresh: _loadData,
+              onRefresh: () => _loadData(refresh: true),
               edgeOffset: MediaQuery.paddingOf(context).top + kToolbarHeight,
-              child: ListenableBuilder(
-                listenable: LibraryStore.instance,
-                builder: (context, _) => CustomScrollView(
-                  controller: _scroll,
-                  slivers: [
+              // Only the parts that show library state listen to it: playback
+              // saves progress every few seconds, which used to rebuild every
+              // row on the page (and re-run every poster's layout) mid-scroll.
+              child: CustomScrollView(
+                controller: _scroll,
+                slivers: [
+                  if (featured.isNotEmpty)
                     SliverToBoxAdapter(
-                      child: _featured.isEmpty
-                          ? SizedBox(
-                              height: 420,
-                              child: Center(
-                                child: _isLoading
-                                    ? const CircularProgressIndicator()
-                                    : const SizedBox.shrink(),
-                              ),
-                            )
-                          : _HeroCarousel(items: _featured, wide: wide),
+                      // Its own layer: the auto-advancing slides repaint
+                      // without repainting the rows, and vice versa.
+                      child: RepaintBoundary(
+                        child: _HeroCarousel(items: featured, wide: wide),
+                      ),
+                    )
+                  else if (_isLoading)
+                    SliverToBoxAdapter(
+                      child: _LoadingFeed(
+                        padding: padding,
+                        posterWidth: posterWidth,
+                      ),
+                    )
+                  else if (phone)
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        height:
+                            MediaQuery.paddingOf(context).top + kToolbarHeight,
+                      ),
                     ),
-                    SliverList.list(
-                      children: [
-                        _continueWatchingRow(padding, wide),
-                        if (_top.isNotEmpty)
-                          CardRow(
-                            title: 'top 10 anime',
-                            padding: padding,
-                            height: posterWidth * 3 / 2,
-                            itemCount: _top.length.clamp(0, 10),
-                            itemBuilder: (context, i) => RankedCard(
-                              rank: i + 1,
-                              title: _top[i].title,
-                              image: _top[i].image,
-                              posterWidth: posterWidth,
-                              onTap: () =>
-                                  openTitle(context, titleFromAnilist(_top[i])),
-                            ),
+                  SliverList.list(
+                    children: [
+                      ListenableBuilder(
+                        listenable: LibraryStore.instance,
+                        builder: (context, _) =>
+                            _continueWatchingRow(padding, width),
+                      ),
+                      if (_top.isNotEmpty)
+                        CardRow(
+                          title: 'Top 10 anime',
+                          padding: padding,
+                          height: posterWidth * 3 / 2,
+                          itemCount: _top.length.clamp(0, 10),
+                          itemBuilder: (context, i) => RankedCard(
+                            rank: i + 1,
+                            title: _top[i].title,
+                            image: _top[i].image,
+                            posterWidth: posterWidth,
+                            onTap: () =>
+                                openTitle(context, titleFromAnilist(_top[i])),
                           ),
-                        _mediaRow(
-                          'airing now',
-                          _airing,
-                          padding,
-                          posterWidth,
-                          posterRowHeight,
                         ),
-                        _mediaRow(
-                          'new this season',
-                          _season,
-                          padding,
-                          posterWidth,
-                          posterRowHeight,
-                        ),
-                        _mediaRow(
-                          'most popular',
-                          _popular,
-                          padding,
-                          posterWidth,
-                          posterRowHeight,
-                        ),
-                        _mediaRow(
-                          'top movies',
-                          _movies,
-                          padding,
-                          posterWidth,
-                          posterRowHeight,
-                        ),
-                        _mediaRow(
-                          'coming soon',
-                          _upcoming,
-                          padding,
-                          posterWidth,
-                          posterRowHeight,
-                        ),
-                        if (_genres.isNotEmpty) ...[
-                          SectionHeader('categories', padding: padding),
-                          Padding(
-                            padding: EdgeInsets.symmetric(horizontal: padding),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                for (final genre in _genres)
-                                  ActionChip(
-                                    label: Text(genre.toLowerCase()),
-                                    onPressed: () => Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (context) => GenreAnimeScreen(
-                                          genre: genre,
-                                          genreName: genre,
-                                        ),
+                      _mediaRow(
+                        'Airing now',
+                        _airing,
+                        padding,
+                        posterWidth,
+                        posterRowHeight,
+                      ),
+                      _mediaRow(
+                        'New this season',
+                        _season,
+                        padding,
+                        posterWidth,
+                        posterRowHeight,
+                      ),
+                      _mediaRow(
+                        'Most popular',
+                        _popular,
+                        padding,
+                        posterWidth,
+                        posterRowHeight,
+                      ),
+                      _mediaRow(
+                        'Top movies',
+                        _movies,
+                        padding,
+                        posterWidth,
+                        posterRowHeight,
+                      ),
+                      _mediaRow(
+                        'Coming soon',
+                        _upcoming,
+                        padding,
+                        posterWidth,
+                        posterRowHeight,
+                      ),
+                      if (_genres.isNotEmpty) ...[
+                        SectionHeader('Categories', padding: padding),
+                        Padding(
+                          padding: EdgeInsets.symmetric(horizontal: padding),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final genre in _genres)
+                                ActionChip(
+                                  label: Text(genre),
+                                  onPressed: () => Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (context) => GenreAnimeScreen(
+                                        genre: genre,
+                                        genreName: genre,
                                       ),
                                     ),
                                   ),
-                              ],
-                            ),
+                                ),
+                            ],
                           ),
-                        ],
-                        if (_isLoading)
-                          const Padding(
-                            padding: EdgeInsets.all(24),
-                            child: Center(child: CircularProgressIndicator()),
-                          ),
-                        SizedBox(height: bottomInset(context) + 24),
+                        ),
                       ],
-                    ),
-                  ],
-                ),
+                      if (_isLoading && featured.isNotEmpty)
+                        const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                      SizedBox(height: bottomInset(context) + 24),
+                    ],
+                  ),
+                ],
               ),
             ),
           // Top bar fades in as the page scrolls past the hero
-          if (!hasRail)
+          if (phone)
             Positioned(
               left: 0,
               right: 0,
               top: 0,
               child: ValueListenableBuilder<double>(
                 valueListenable: _barOpacity,
-                builder: (context, opacity, child) => Container(
+                builder: (context, opacity, child) => DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        Colors.black.withValues(alpha: 0.7 + 0.25 * opacity),
-                        mantle.withValues(alpha: opacity * 0.95),
+                        mantle.withValues(alpha: opacity),
+                        mantle.withValues(alpha: opacity * 0.93),
+                        mantle.withValues(alpha: 0),
                       ],
+                      stops: const [0, 0.73, 1],
                     ),
                   ),
-                  child: child,
+                  child: child!,
                 ),
-                child: SafeArea(
-                  bottom: false,
-                  child: SizedBox(
-                    height: kToolbarHeight,
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: padding),
-                      child: const Row(
-                        children: [
-                          AnigenLogo(size: 22, shadow: true, markOnly: true),
-                        ],
+                child: AnnotatedRegion<SystemUiOverlayStyle>(
+                  value: const SystemUiOverlayStyle(
+                    statusBarColor: Colors.transparent,
+                    statusBarIconBrightness: Brightness.light,
+                    systemStatusBarContrastEnforced: false,
+                  ),
+                  child: SafeArea(
+                    bottom: false,
+                    child: SizedBox(
+                      height: kToolbarHeight + 20,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(padding, 0, padding, 20),
+                        child: Row(
+                          children: [const AnigenLogo(size: 26, shadow: true)],
+                        ),
                       ),
                     ),
                   ),
@@ -264,22 +304,32 @@ class _BrowseScreenState extends State<BrowseScreen> {
     );
   }
 
-  Widget _continueWatchingRow(double padding, bool wide) {
+  Widget _continueWatchingRow(double padding, double width) {
+    final columns = width >= wideWidth ? 4 : 3;
+    final cardWidth = width < mediumWidth
+        ? 194.0
+        : ((width - padding * 2 - (columns - 1) * 10) / columns).clamp(
+            180.0,
+            340.0,
+          );
     final library = LibraryStore.instance;
     final entries = library.continueWatching;
     return CardRow(
-      title: 'continue watching',
+      title: 'Continue watching',
       padding: padding,
-      height: (wide ? 260 : 200) * 9 / 16 + 40,
+      height: ContinueCard.heightFor(context, cardWidth),
       itemCount: entries.length,
       itemBuilder: (context, i) {
         final entry = entries[i];
         return ContinueCard(
           entry: entry,
-          width: wide ? 260 : 200,
+          width: cardWidth,
           onTap: () => openTitle(context, entry.title, autoplay: true),
           onInfo: () => openTitle(context, entry.title),
-          onRemove: () => library.removeFromHistory(entry.title.animeId!),
+          onRemove: () {
+            final animeId = entry.title.animeId;
+            if (animeId != null) library.removeFromHistory(animeId);
+          },
         );
       },
     );
@@ -300,6 +350,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
       itemBuilder: (context, i) => PosterCard(
         title: items[i].title,
         image: items[i].image,
+        score: items[i].scoreOutOfTen,
         width: posterWidth,
         onTap: () => openTitle(context, titleFromAnilist(items[i])),
       ),
@@ -351,10 +402,21 @@ class _HeroCarouselState extends State<_HeroCarousel> {
     _timer?.cancel();
     _timer = Timer.periodic(_interval, (_) {
       // Not while another tab or the player covers home.
-      if (!mounted || !TickerMode.getValuesNotifier(context).value.enabled) {
+      if (!mounted ||
+          _hovering ||
+          MediaQuery.disableAnimationsOf(context) ||
+          !TickerMode.getValuesNotifier(context).value.enabled) {
         return;
       }
       if (!_controller.hasClients || widget.items.length < 2) return;
+      // Nor while it's scrolled out of view: the slide animation would
+      // still lay out and rebuild the backdrop every frame under the rows.
+      final page = Scrollable.maybeOf(context)?.position;
+      if (page != null &&
+          (page.isScrollingNotifier.value ||
+              page.pixels > featureHeight(context) * 0.6)) {
+        return;
+      }
       final next = (_page + 1) % widget.items.length;
       _controller.animateToPage(
         next,
@@ -380,13 +442,8 @@ class _HeroCarouselState extends State<_HeroCarousel> {
     final items = widget.items;
     final topPadding = MediaQuery.paddingOf(context).top + kToolbarHeight;
     final width = MediaQuery.sizeOf(context).width;
-    final posterWidth = (width - 64).clamp(0.0, 340.0);
-    const dotsHeight = 22.0;
-    final height = widget.wide
-        ? heroHeight(context)
-        : topPadding + 8 + posterWidth * 3 / 2 + 8 + dotsHeight;
-
-    final background = Theme.of(context).scaffoldBackgroundColor;
+    const dotsHeight = 28.0;
+    final height = featureHeight(context);
     return MouseRegion(
       onEnter: (_) => setState(() => _hovering = true),
       onExit: (_) => setState(() => _hovering = false),
@@ -410,32 +467,25 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                   return Stack(
                     fit: StackFit.expand,
                     children: [
-                      _Backdrop(key: ValueKey(index), media: items[index]),
+                      HeroArtwork(
+                        key: ValueKey(items[index].id),
+                        banner: items[index].banner,
+                        cover: items[index].image,
+                        wide: width >= wideWidth,
+                      ),
                       if (t > 0 && index + 1 < items.length)
                         Opacity(
-                          key: ValueKey(index + 1),
+                          key: ValueKey(items[index + 1].id),
                           opacity: t,
-                          child: _Backdrop(media: items[index + 1]),
+                          child: HeroArtwork(
+                            banner: items[index + 1].banner,
+                            cover: items[index + 1].image,
+                            wide: width >= wideWidth,
+                          ),
                         ),
                     ],
                   );
                 },
-              ),
-            ),
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    stops: const [0, 0.6, 1],
-                    colors: [
-                      Colors.transparent,
-                      background.withValues(alpha: 0.6),
-                      background,
-                    ],
-                  ),
-                ),
               ),
             ),
             NotificationListener<ScrollNotification>(
@@ -452,9 +502,7 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                 itemCount: items.length,
                 onPageChanged: (page) => setState(() => _page = page),
                 itemBuilder: (context, i) => Padding(
-                  padding: EdgeInsets.only(
-                    bottom: widget.wide ? 0 : dotsHeight,
-                  ),
+                  padding: EdgeInsets.only(bottom: dotsHeight),
                   child: _Hero(media: items[i], wide: widget.wide),
                 ),
               ),
@@ -463,7 +511,7 @@ class _HeroCarouselState extends State<_HeroCarousel> {
               Positioned(
                 left: 0,
                 right: 0,
-                bottom: widget.wide ? 16 : 4,
+                bottom: 6,
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
@@ -491,6 +539,7 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                 child: ScrollArrow(
                   forward: false,
                   width: 40,
+                  showScrim: false,
                   onTap: () => _step(-1),
                 ),
               ),
@@ -501,6 +550,7 @@ class _HeroCarouselState extends State<_HeroCarousel> {
                 child: ScrollArrow(
                   forward: true,
                   width: 40,
+                  showScrim: false,
                   onTap: () => _step(1),
                 ),
               ),
@@ -512,230 +562,239 @@ class _HeroCarouselState extends State<_HeroCarousel> {
   }
 }
 
-/// The wide hero grows with the window, within reason.
-double heroHeight(BuildContext context) =>
-    (MediaQuery.sizeOf(context).width * 0.42).clamp(460.0, 640.0);
-
-/// A featured title's art, soft and wide. AniList's landscape banner when
-/// there is one, so it doesn't have to be a stretched portrait.
-class _Backdrop extends StatelessWidget {
-  final AniListMedia media;
-
-  const _Backdrop({super.key, required this.media});
-
-  @override
-  Widget build(BuildContext context) => media.banner != null
-      ? SoftBackdrop(media.banner, decodeWidth: 160)
-      : SoftBackdrop(media.image, decodeWidth: 24);
+double featureHeight(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  final base = size.width >= wideWidth
+      ? (size.width * 0.33).clamp(365.0, 545.0)
+      : size.width >= mediumWidth
+      ? 490.0
+      : (size.height * 0.46).clamp(330.0, 420.0);
+  return base +
+      MediaQuery.paddingOf(context).top +
+      (MediaQuery.textScalerOf(context).scale(16) - 16).clamp(0, 40) * 12;
 }
 
-/// One featured title, drawn over the carousel's backdrop.
-class _Hero extends StatelessWidget {
-  final AniListMedia media;
-  final bool wide;
-
-  const _Hero({required this.media, required this.wide});
+class _LoadingFeed extends StatelessWidget {
+  final double padding;
+  final double posterWidth;
+  const _LoadingFeed({required this.padding, required this.posterWidth});
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final library = LibraryStore.instance;
-    final title = titleFromAnilist(media);
-    final favourite = library.isFavourite(title);
-    final topPadding = MediaQuery.paddingOf(context).top + kToolbarHeight;
-    final genres = media.genres
-        .take(4)
-        .map((g) => g.toLowerCase())
-        .join('  •  ');
-
-    final buttons = Wrap(
-      alignment: wide ? WrapAlignment.start : WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 8,
-      runSpacing: 8,
+  Widget build(BuildContext context) => Semantics(
+    label: 'Loading shows',
+    child: Column(
       children: [
-        FilledButton.icon(
-          style: FilledButton.styleFrom(
-            backgroundColor: theme.colorScheme.onSurface,
-            foregroundColor: crust,
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(6),
-            ),
-          ),
-          onPressed: () => openTitle(context, title, autoplay: true),
-          icon: const Icon(Icons.play_arrow),
-          label: const Text(
-            'play',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-        ),
-        FilledButton.icon(
-          style: FilledButton.styleFrom(
-            backgroundColor: Colors.white.withValues(alpha: 0.2),
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(6),
-            ),
-          ),
-          onPressed: () => library.toggleFavourite(title),
-          icon: Icon(favourite ? Icons.favorite : Icons.favorite_border),
-          label: const Text('favourite'),
-        ),
-        IconButton(
-          tooltip: 'info',
-          icon: const Icon(Icons.info_outline, color: Colors.white),
-          onPressed: () => openTitle(context, title),
-        ),
-      ],
-    );
-
-    final info = Column(
-      crossAxisAlignment: wide
-          ? CrossAxisAlignment.start
-          : CrossAxisAlignment.center,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          title.title,
-          textAlign: wide ? TextAlign.start : TextAlign.center,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style:
-              (wide
-                      ? theme.textTheme.displaySmall
-                      : theme.textTheme.headlineSmall)
-                  ?.copyWith(fontWeight: FontWeight.w900, color: Colors.white),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          genres,
-          textAlign: wide ? TextAlign.start : TextAlign.center,
-          style: theme.textTheme.bodySmall?.copyWith(color: Colors.white70),
-        ),
-        if (wide && media.description != null) ...[
-          const SizedBox(height: 12),
-          Text(
-            media.description!,
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: Colors.white70,
-              height: 1.5,
-            ),
-          ),
-        ],
-        const SizedBox(height: 16),
-        buttons,
-      ],
-    );
-
-    if (wide) {
-      // The whole card, backdrop included, opens the title; the buttons
-      // inside take their own taps.
-      return MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => openTitle(context, title),
-          child: SizedBox(
-            height: heroHeight(context),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(56, topPadding + 16, 56, 40),
-                  child: Row(
-                    children: [
-                      // Long lines are hard to read across a desktop window.
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 620),
-                            child: info,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 48),
-                      AspectRatio(
-                        aspectRatio: 2 / 3,
-                        child: _Poster(url: media.image),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+        Container(
+          height: featureHeight(context),
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [panel, crust],
             ),
           ),
         ),
-      );
-    }
-
-    final width = MediaQuery.sizeOf(context).width;
-    final posterWidth = (width - 64).clamp(0.0, 340.0);
-    return Stack(
-      children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(16, topPadding + 8, 16, 8),
-          child: Center(
-            child: SizedBox(
+          padding: EdgeInsets.symmetric(horizontal: padding),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              width: 146,
+              height: 20,
+              decoration: const BoxDecoration(
+                color: panel,
+                borderRadius: cardRadius,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          height: posterWidth * 1.5,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.symmetric(horizontal: padding),
+            itemCount: 12,
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            itemBuilder: (_, _) => Container(
               width: posterWidth,
-              child: GestureDetector(
-                onTap: () => openTitle(context, title),
-                child: AspectRatio(
-                  aspectRatio: 2 / 3,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      _Poster(url: media.image),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              stops: [0.45, 1],
-                              colors: [Colors.transparent, Colors.black],
-                            ),
-                          ),
-                        ),
-                      ),
-                      Positioned(left: 12, right: 12, bottom: 14, child: info),
-                    ],
-                  ),
-                ),
+              decoration: const BoxDecoration(
+                color: panel,
+                borderRadius: cardRadius,
               ),
             ),
           ),
         ),
       ],
-    );
-  }
+    ),
+  );
 }
 
-class _Poster extends StatelessWidget {
-  final String? url;
-
-  const _Poster({required this.url});
+class _Hero extends StatelessWidget {
+  final AniListMedia media;
+  final bool wide;
+  const _Hero({required this.media, required this.wide});
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: const [
-          BoxShadow(
-            color: Colors.black54,
-            blurRadius: 30,
-            offset: Offset(0, 10),
-          ),
-        ],
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: LibraryStore.instance,
+    builder: (context, _) => _content(context),
+  );
+
+  Widget _content(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final library = LibraryStore.instance;
+    final title = titleFromAnilist(media);
+    final history = library.historyForMal(media.malId);
+    final favourite = library.isFavourite(title);
+    final play = history == null
+        ? 'Play'
+        : history.lastProgress?.isWatched == true
+        ? 'Continue'
+        : wide
+        ? 'Resume episode ${history.lastEpisode}'
+        : 'Resume';
+    final meta = [
+      if (media.seasonYear != null) '${media.seasonYear}',
+      if (media.episodes != null) '${media.episodes} eps',
+      ...media.genres.take(1),
+    ].join('  ·  ');
+    void details() => openTitle(context, title);
+    final save = IconButton.filledTonal(
+      tooltip: favourite ? 'Remove from favourites' : 'Add to favourites',
+      onPressed: () => library.toggleFavourite(title),
+      style: IconButton.styleFrom(
+        shape: const RoundedRectangleBorder(borderRadius: cardRadius),
+        backgroundColor: Colors.white12,
       ),
-      clipBehavior: Clip.antiAlias,
-      child: NetImage(url),
+      icon: Icon(
+        favourite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+        color: favourite ? accent : Colors.white,
+      ),
+    );
+    return GestureDetector(
+      onTap: details,
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          pageGutter(width),
+          MediaQuery.paddingOf(context).top + 12,
+          pageGutter(width),
+          8,
+        ),
+        child: Align(
+          alignment: wide ? Alignment.bottomLeft : Alignment.bottomCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: wide ? width.clamp(590, 1250) * 0.49 : 520,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: wide
+                  ? CrossAxisAlignment.start
+                  : CrossAxisAlignment.center,
+              children: [
+                Text(
+                  media.title,
+                  textAlign: wide ? TextAlign.start : TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'BebasNeue',
+                    fontWeight: FontWeight.w400,
+                    fontSize: width < mediumWidth
+                        ? 40
+                        : media.title.length > 26
+                        ? (wide ? 42 : 32)
+                        : (wide ? 60 : 44),
+                    color: Colors.white,
+                    letterSpacing: 0,
+                    height: 1,
+                    shadows: const [Shadow(blurRadius: 8, color: Colors.black)],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (media.scoreOutOfTen != null) ...[
+                      ScoreLabel(media.scoreOutOfTen!),
+                      const SizedBox(width: 12),
+                    ],
+                    Flexible(
+                      child: Text(
+                        meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: wide ? 15 : 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (width >= wideWidth && media.description != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    media.description!.replaceAll(RegExp(r'\s+'), ' '),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFD3D3DC),
+                      fontSize: 15,
+                      height: 1.5,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!wide) ...[save, const SizedBox(width: 10)],
+                    Flexible(
+                      child: FilledButton.icon(
+                        onPressed: () =>
+                            openTitle(context, title, autoplay: true),
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: Text(
+                          play,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(150, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    if (width >= wideWidth)
+                      FilledButton.tonalIcon(
+                        onPressed: details,
+                        icon: const Icon(Icons.info_outline),
+                        label: const Text('Details'),
+                      )
+                    else
+                      IconButton.filledTonal(
+                        tooltip: 'Details',
+                        onPressed: details,
+                        icon: const Icon(Icons.info_outline),
+                        style: IconButton.styleFrom(
+                          shape: const RoundedRectangleBorder(
+                            borderRadius: cardRadius,
+                          ),
+                          backgroundColor: Colors.white12,
+                        ),
+                      ),
+                    if (wide) ...[const SizedBox(width: 10), save],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:anigen/theme.dart';
+import 'package:anigen/screens/genre_anime_screen.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,7 +11,8 @@ import 'package:anigen/services/library_store.dart';
 import 'package:anigen/widgets/title_cards.dart';
 
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
+  final ValueListenable<AniListHomeFeed?> feed;
+  const SearchScreen({super.key, required this.feed});
 
   @override
   State<SearchScreen> createState() => SearchScreenState();
@@ -128,7 +131,7 @@ class SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  Future<void> _search({String? query}) async {
+  Future<void> _search({String? query, bool refresh = false}) async {
     final searchQuery = query ?? _searchController.text;
     if (searchQuery.isEmpty && _filter.isEmpty) return;
     final id = ++_searchId;
@@ -140,7 +143,11 @@ class SearchScreenState extends State<SearchScreen> {
     });
 
     try {
-      final results = await _provider.search(searchQuery, filter: _filter);
+      final results = await _provider.search(
+        searchQuery,
+        filter: _filter,
+        refresh: refresh,
+      );
       if (!mounted || id != _searchId) return;
       setState(() {
         _results = results;
@@ -204,12 +211,22 @@ class SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final wide = width >= wideWidth;
-    final padding = wide ? 24.0 : 16.0;
+    final padding = pageGutter(width);
 
     return GestureDetector(
       onTap: () => FocusScope.of(context).unfocus(),
       child: Scaffold(
+        appBar:
+            MediaQuery.sizeOf(context).height > 480 &&
+                MediaQuery.viewInsetsOf(context).bottom == 0
+            ? AppBar(
+                titleSpacing: padding,
+                title: Text(
+                  'Search',
+                  style: Theme.of(context).textTheme.headlineMedium,
+                ),
+              )
+            : null,
         body: SafeArea(
           bottom: false,
           child: Column(
@@ -218,7 +235,7 @@ class SearchScreenState extends State<SearchScreen> {
                 padding: EdgeInsets.fromLTRB(padding, 12, padding, 8),
                 child: Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 720),
+                    constraints: const BoxConstraints(maxWidth: 1440),
                     child: Row(
                       children: [
                         Expanded(
@@ -229,7 +246,7 @@ class SearchScreenState extends State<SearchScreen> {
                               textInputAction: TextInputAction.search,
                               onSubmitted: (query) => _search(query: query),
                               decoration: InputDecoration(
-                                hintText: 'search shows, movies...',
+                                hintText: 'Search anime or movies',
                                 prefixIcon: const Icon(Icons.search),
                                 suffixIcon: value.text.isNotEmpty
                                     ? IconButton(
@@ -243,7 +260,13 @@ class SearchScreenState extends State<SearchScreen> {
                         ),
                         const SizedBox(width: 8),
                         IconButton.filledTonal(
-                          tooltip: 'filters',
+                          tooltip: 'Filters',
+                          style: IconButton.styleFrom(
+                            fixedSize: const Size.square(52),
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: cardRadius,
+                            ),
+                          ),
                           onPressed: _openFilters,
                           icon: Badge(
                             isLabelVisible: !_filter.isEmpty,
@@ -260,7 +283,7 @@ class SearchScreenState extends State<SearchScreen> {
               Expanded(
                 child: _hasSearched
                     ? _buildResults(padding, width)
-                    : _buildIdle(padding, wide),
+                    : _buildIdle(padding, width),
               ),
             ],
           ),
@@ -269,35 +292,184 @@ class SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _buildIdle(double padding, bool wide) {
-    final posterWidth = wide ? 150.0 : 112.0;
-    if (_recentAnime.isEmpty) {
-      return const _Message(
-        icon: Icons.search,
-        text: 'find something to watch',
-      );
-    }
-    return ListView(
-      children: [
-        CardRow(
-          title: 'recent searches',
-          padding: padding,
-          height: posterWidth * 3 / 2 + 42,
-          itemCount: _recentAnime.length,
-          trailing: TextButton(
-            onPressed: _clearRecentAnime,
-            child: const Text('clear'),
-          ),
-          itemBuilder: (context, i) => PosterCard(
-            title: _recentAnime[i].title,
-            image: _recentAnime[i].image,
-            width: posterWidth,
-            onTap: () => _open(_recentAnime[i]),
-          ),
-        ),
-      ],
+  Widget _buildIdle(double padding, double width) {
+    return ValueListenableBuilder<AniListHomeFeed?>(
+      valueListenable: widget.feed,
+      builder: (context, feed, _) {
+        final popular = feed?.popular ?? const <AniListMedia>[];
+        final art = <String, String>{};
+        if (feed != null) {
+          for (final media in [
+            ...popular,
+            ...feed.season,
+            ...feed.movies,
+            ...feed.top,
+          ]) {
+            final image = media.banner ?? media.image;
+            if (image == null || art.containsValue(image)) continue;
+            final genre = media.genres
+                .where(
+                  (genre) =>
+                      !art.containsKey(genre) && feed.genres.contains(genre),
+                )
+                .firstOrNull;
+            if (genre != null) art[genre] = image;
+            if (art.length >= 6) break;
+          }
+        }
+        if (_recentAnime.isEmpty && popular.isEmpty && art.isEmpty) {
+          return const _Message(
+            icon: Icons.search,
+            text: 'Find something to watch',
+          );
+        }
+        final columns = width >= wideWidth ? 5 : 2;
+        final genres = art.keys.take(columns == 5 ? 5 : 4).toList();
+        return CustomScrollView(
+          slivers: [
+            if (_recentAnime.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SectionHeader(
+                      'Recent searches',
+                      padding: padding,
+                      trailing: TextButton(
+                        onPressed: _clearRecentAnime,
+                        child: const Text('Clear all'),
+                      ),
+                    ),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: EdgeInsets.symmetric(horizontal: padding),
+                      child: Row(
+                        children: [
+                          for (final title in _recentAnime)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ActionChip(
+                                avatar: const Icon(
+                                  Icons.history_rounded,
+                                  size: 18,
+                                ),
+                                label: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 175,
+                                  ),
+                                  child: Text(
+                                    title.title,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                onPressed: () => _open(title),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (genres.isNotEmpty) ...[
+              SliverToBoxAdapter(
+                child: SectionHeader(
+                  'Browse by genre',
+                  padding: padding,
+                  trailing: IconButton(
+                    tooltip: 'All filters',
+                    onPressed: _openFilters,
+                    icon: const Icon(Icons.chevron_right),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: padding),
+                sliver: SliverGrid.builder(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                    mainAxisExtent: width >= mediumWidth ? 116 : 86,
+                  ),
+                  itemCount: genres.length,
+                  itemBuilder: (context, index) {
+                    final genre = genres[index];
+                    return InkWell(
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              GenreAnimeScreen(genre: genre, genreName: genre),
+                        ),
+                      ),
+                      child: HoverRing(
+                        child: ClipRRect(
+                          borderRadius: cardRadius,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              NetImage(art[genre]),
+                              const DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topRight,
+                                    end: Alignment.bottomLeft,
+                                    colors: [Colors.black12, Colors.black87],
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                bottom: 12,
+                                left: 14,
+                                right: 8,
+                                child: Text(
+                                  genre,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+            if (popular.isNotEmpty) ...[
+              SliverToBoxAdapter(
+                child: SectionHeader('Popular now', padding: padding),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: padding),
+                sliver: SliverGrid.builder(
+                  gridDelegate: posterGrid(context, width, padding),
+                  itemCount: popular.length,
+                  itemBuilder: (context, index) => _resultCard(popular[index]),
+                ),
+              ),
+            ],
+            SliverToBoxAdapter(
+              child: SizedBox(height: bottomInset(context) + 24),
+            ),
+          ],
+        );
+      },
     );
   }
+
+  Widget _resultCard(AniListMedia media) => PosterCard(
+    title: media.title,
+    image: media.image,
+    score: media.scoreOutOfTen,
+    width: double.infinity,
+    onTap: () => _open(titleFromAnilist(media)),
+  );
 
   Widget _buildResults(double padding, double width) {
     if (_error != null) {
@@ -316,9 +488,9 @@ class SearchScreenState extends State<SearchScreen> {
           ? const SizedBox.shrink()
           : const _Message(icon: Icons.search_off, text: 'no results found');
     }
-    final columns = (width / 160).floor().clamp(3, 10);
+
     return RefreshIndicator(
-      onRefresh: _search,
+      onRefresh: () => _search(refresh: true),
       child: GridView.builder(
         padding: EdgeInsets.fromLTRB(
           padding,
@@ -326,22 +498,9 @@ class SearchScreenState extends State<SearchScreen> {
           padding,
           bottomInset(context) + 16,
         ),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: 10,
-          mainAxisSpacing: 14,
-          childAspectRatio: 0.5,
-        ),
+        gridDelegate: posterGrid(context, width, padding),
         itemCount: _results.length,
-        itemBuilder: (context, index) {
-          final media = _results[index];
-          return PosterCard(
-            title: media.title,
-            image: media.image,
-            width: double.infinity,
-            onTap: () => _open(titleFromAnilist(media)),
-          );
-        },
+        itemBuilder: (context, index) => _resultCard(_results[index]),
       ),
     );
   }

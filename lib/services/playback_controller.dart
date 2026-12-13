@@ -6,7 +6,9 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:anigen/models/anime.dart';
 import 'package:anigen/providers/anime_provider.dart';
+import 'package:anigen/services/http_cache.dart';
 import 'package:anigen/services/library_store.dart';
+import 'package:anigen/services/persistent_caches.dart';
 
 /// An opening or ending, from aniskip.
 class SkipInterval {
@@ -33,10 +35,16 @@ class PlaybackController extends ChangeNotifier {
   PlaybackController._();
   static final PlaybackController instance = PlaybackController._();
 
+  @visibleForTesting
+  PlaybackController.withPlayer(Player player) {
+    _player = _bindPlayer(player);
+  }
+
   Player? _player;
   VideoController? _video;
+  Timer? _pausedAudioTimer;
 
-  Player get player => _player ??= _createPlayer();
+  Player get player => _player ??= _bindPlayer(Player());
   VideoController get video => _video ??= VideoController(player);
 
   LibraryTitle? title;
@@ -81,11 +89,31 @@ class PlaybackController extends ChangeNotifier {
   SkipInterval? skipAt(Duration position) =>
       skips.where((s) => s.contains(position)).firstOrNull;
 
-  Player _createPlayer() {
-    final player = Player();
+  Player _bindPlayer(Player player) {
     player.stream.position.listen(_onPosition);
     player.stream.playing.listen((playing) {
-      if (!playing) _saveProgress();
+      _pausedAudioTimer?.cancel();
+      if (playing) return;
+      _saveProgress();
+      if (!isActive || isLoading || kIsWeb) return;
+      if (defaultTargetPlatform != TargetPlatform.macOS &&
+          defaultTargetPlatform != TargetPlatform.android) {
+        return;
+      }
+      final native = player.platform;
+      if (native is! NativePlayer) return;
+      _pausedAudioTimer = Timer(const Duration(seconds: 2), () async {
+        if (player.state.playing) return;
+        if (defaultTargetPlatform == TargetPlatform.android &&
+            !player.state.completed) {
+          return;
+        }
+        try {
+          await native.command(['ao-reload']);
+        } catch (error) {
+          debugPrint('could not release paused audio output: $error');
+        }
+      });
     });
     player.stream.completed.listen((completed) {
       if (!completed || isLoading) return;
@@ -184,6 +212,7 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> _load(Episode episode) async {
+    _pausedAudioTimer?.cancel();
     final title = this.title!;
     final request = ++_request;
     this.episode = episode;
@@ -227,6 +256,7 @@ class PlaybackController extends ChangeNotifier {
           httpHeaders: {
             if (stream['userAgent'] != null) 'User-Agent': stream['userAgent']!,
             if (stream['referer'] != null) 'Referer': stream['referer']!,
+            if (stream['origin'] != null) 'Origin': stream['origin']!,
           },
           start: start,
         ),
@@ -286,6 +316,7 @@ class PlaybackController extends ChangeNotifier {
               if (stream['userAgent'] != null)
                 'User-Agent': stream['userAgent']!,
               if (stream['referer'] != null) 'Referer': stream['referer']!,
+              if (stream['origin'] != null) 'Origin': stream['origin']!,
             },
           )
           .timeout(const Duration(seconds: 15));
@@ -355,38 +386,57 @@ class PlaybackController extends ChangeNotifier {
     return done.future;
   }
 
+  /// Skip times go through the skip-time disk cache: kept for 30 days,
+  /// trusted for as long as aniskip's `max-age` says (five minutes), then
+  /// revalidated with their ETag, and shown as stored while offline.
+  /// Failures and "none known yet" answers are not stored.
+  static Future<void> clearSkipTimes() => PersistentCaches.skipTimes.clear();
+
   Future<void> _loadSkipTimes(int? malId, String episode, int request) async {
     final number = int.tryParse(episode);
     if (malId == null || number == null) return;
     try {
-      final response = await http
-          .get(
-            Uri.parse(
-              'https://api.aniskip.com/v2/skip-times/$malId/$number'
-              '?types=op&types=ed&episodeLength=0',
-            ),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (request != _request || response.statusCode != 200) return;
-
-      final results = jsonDecode(response.body)['results'] as List? ?? [];
-      skips = [
-        for (final r in results)
-          SkipInterval(
-            r['skipType'] as String,
-            Duration(
-              milliseconds: ((r['interval']['startTime'] as num) * 1000)
-                  .round(),
-            ),
-            Duration(
-              milliseconds: ((r['interval']['endTime'] as num) * 1000).round(),
-            ),
-          ),
-      ];
+      final found = await fetchSkipTimes(malId, number);
+      if (request != _request) return;
+      skips = found;
       notifyListeners();
     } catch (e) {
       // Skip buttons are a nice-to-have
     }
+  }
+
+  @visibleForTesting
+  static Future<List<SkipInterval>> fetchSkipTimes(
+    int malId,
+    int number, {
+    HttpCache? cache,
+  }) async {
+    final Uint8List body;
+    try {
+      body = await (cache ?? PersistentCaches.skipTimes).get(
+        Uri.parse(
+          'https://api.aniskip.com/v2/skip-times/$malId/$number'
+          '?types=op&types=ed&episodeLength=0',
+        ),
+      );
+    } on HttpStatusException catch (e) {
+      // aniskip answers 404 for an episode nobody has timed yet
+      if (e.statusCode == 404) return const [];
+      rethrow;
+    }
+    final results = jsonDecode(utf8.decode(body))['results'] as List? ?? [];
+    return [
+      for (final r in results)
+        SkipInterval(
+          r['skipType'] as String,
+          Duration(
+            milliseconds: ((r['interval']['startTime'] as num) * 1000).round(),
+          ),
+          Duration(
+            milliseconds: ((r['interval']['endTime'] as num) * 1000).round(),
+          ),
+        ),
+    ];
   }
 
   static List<SubtitleOption> _subtitleOptions(Map<String, String> stream) {
@@ -441,6 +491,7 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> close() async {
+    _pausedAudioTimer?.cancel();
     _saveProgress();
     _request++;
     title = null;

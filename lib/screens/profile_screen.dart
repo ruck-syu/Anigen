@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:anigen/theme.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -28,7 +29,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final date = DateTime.now().toIso8601String().split('T').first;
     try {
       final saved = await FilePicker.saveFile(
-        dialogTitle: 'export library',
+        dialogTitle: 'Export library',
         fileName: 'anigen-backup-$date.json',
         type: FileType.custom,
         allowedExtensions: const ['json'],
@@ -43,7 +44,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _import() async {
     try {
       final picked = await FilePicker.pickFiles(
-        dialogTitle: 'import library',
+        dialogTitle: 'Import library',
         type: FileType.custom,
         allowedExtensions: const ['json'],
       );
@@ -70,100 +71,343 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final padding = width >= 900 ? 24.0 : 16.0;
-    final posterWidth = width >= 900 ? 140.0 : 112.0;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('my list'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.settings_outlined),
-            tooltip: 'settings',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (context) => const SettingsScreen()),
+    final padding = pageGutter(width);
+    final account = AniListAccount.instance;
+    return ListenableBuilder(
+      listenable: Listenable.merge([_library, account]),
+      builder: (context, _) {
+        final favourites = _library.favourites;
+        final history = _library.continueWatching;
+        final signedIn = account.isSignedIn;
+        final statuses = signedIn
+            ? const {
+                'CURRENT': 'Watching',
+                'PLANNING': 'Plan to watch',
+                'COMPLETED': 'Completed',
+              }
+            : const <String, String>{};
+        final tabs = ['History', ...statuses.values, 'Favourites', 'Account'];
+        return DefaultTabController(
+          key: ValueKey(signedIn),
+          length: tabs.length,
+          child: Scaffold(
+            appBar: AppBar(
+              titleSpacing: padding,
+              title: Text(
+                'My list',
+                style: Theme.of(context).textTheme.headlineMedium,
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Settings',
+                  icon: const Icon(Icons.settings_outlined),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                  ),
+                ),
+              ],
+              bottom: TabBar(
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                labelColor: Colors.white,
+                unselectedLabelColor: muted,
+                labelStyle: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
+                indicatorColor: accent,
+                indicatorWeight: 3,
+                tabs: [for (final label in tabs) Tab(text: label)],
+              ),
             ),
+            body: TabBarView(
+              children: [
+                _History(entries: history),
+                for (final status in statuses.keys)
+                  AniListEntryGrid(
+                    entries: account.entries
+                        .where((entry) => entry.status == status)
+                        .toList(),
+                  ),
+                if (favourites.isEmpty)
+                  const _LibraryEmpty(
+                    icon: Icons.favorite_border_rounded,
+                    message: 'Tap the heart on a show to save it here.',
+                  )
+                else
+                  GridView.builder(
+                    padding: EdgeInsets.fromLTRB(
+                      padding,
+                      20,
+                      padding,
+                      bottomInset(context) + 24,
+                    ),
+                    gridDelegate: posterGrid(context, width, padding),
+                    itemCount: favourites.length,
+                    itemBuilder: (context, index) {
+                      final title = favourites[index];
+                      return PosterCard(
+                        title: title.title,
+                        image: title.image,
+                        width: double.infinity,
+                        onTap: () => openTitle(context, title),
+                        onLongPress: () => _library.toggleFavourite(title),
+                      );
+                    },
+                  ),
+                ListView(
+                  children: [
+                    if (signedIn)
+                      ..._stats(context, padding)
+                    else
+                      ..._localStats(context, padding),
+                    SectionHeader('Connect', padding: padding),
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: padding),
+                      child: const Column(
+                        children: [
+                          Card(child: _AniListTile()),
+                          Card(child: _MalTile()),
+                        ],
+                      ),
+                    ),
+                    SectionHeader('Backup', padding: padding),
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: padding),
+                      child: Card(
+                        clipBehavior: Clip.antiAlias,
+                        child: Column(
+                          children: [
+                            ListTile(
+                              leading: const Icon(Icons.upload_file),
+                              title: const Text('Export library'),
+                              subtitle: const Text(
+                                'favourites and watch progress, as a file',
+                              ),
+                              onTap: _export,
+                            ),
+                            ListTile(
+                              leading: const Icon(Icons.download_outlined),
+                              title: const Text('Import library'),
+                              subtitle: const Text(
+                                'merge in a backup, keeping the newer progress',
+                              ),
+                              onTap: _import,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    SizedBox(height: bottomInset(context) + 24),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _LibraryEmpty extends StatelessWidget {
+  final IconData icon;
+  final String message;
+  const _LibraryEmpty({required this.icon, required this.message});
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: muted, size: 40),
+          const SizedBox(height: 14),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: muted),
           ),
         ],
       ),
-      body: ListenableBuilder(
-        listenable: Listenable.merge([_library, AniListAccount.instance]),
-        builder: (context, _) {
-          final favourites = _library.favourites;
-          final signedIn = AniListAccount.instance.isSignedIn;
-          return ListView(
-            children: [
-              if (signedIn)
-                ..._stats(context, padding)
-              else
-                ..._localStats(context, padding),
-              if (favourites.isEmpty) ...[
-                SectionHeader('favourites', padding: padding),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: padding),
-                  child: Text(
-                    'tap favourite on a show to keep it here',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+    ),
+  );
+}
+
+class _History extends StatefulWidget {
+  final List<HistoryEntry> entries;
+  const _History({required this.entries});
+
+  @override
+  State<_History> createState() => _HistoryState();
+}
+
+class _HistoryState extends State<_History> {
+  bool _byName = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.entries.isEmpty) {
+      return const _LibraryEmpty(
+        icon: Icons.history_rounded,
+        message: 'Shows you watch will appear here.',
+      );
+    }
+    final entries = widget.entries.toList();
+    if (_byName) {
+      entries.sort(
+        (first, second) => first.title.title.toLowerCase().compareTo(
+          second.title.title.toLowerCase(),
+        ),
+      );
+    }
+    final width = MediaQuery.sizeOf(context).width;
+    final padding = pageGutter(width);
+    final columns = width >= wideWidth
+        ? 3
+        : width >= mediumWidth
+        ? 2
+        : 1;
+    final cardWidth = (width - 2 * padding - (columns - 1) * 18) / columns;
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(padding, 8, padding, 8),
+          sliver: SliverToBoxAdapter(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '${entries.length} ${entries.length == 1 ? "title" : "titles"}',
+                  style: const TextStyle(color: muted),
+                ),
+                DropdownButtonHideUnderline(
+                  child: DropdownButton<bool>(
+                    value: _byName,
+                    items: const [
+                      DropdownMenuItem(
+                        value: false,
+                        child: Text('Last watched'),
+                      ),
+                      DropdownMenuItem(value: true, child: Text('Title')),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => _byName = value ?? false),
                   ),
                 ),
-              ] else
-                CardRow(
-                  title: 'favourites',
-                  padding: padding,
-                  height: posterWidth * 3 / 2 + 42,
-                  itemCount: favourites.length,
-                  itemBuilder: (context, i) => PosterCard(
-                    title: favourites[i].title,
-                    image: favourites[i].image,
-                    width: posterWidth,
-                    onTap: () => openTitle(context, favourites[i]),
-                    onLongPress: () => _library.toggleFavourite(favourites[i]),
-                  ),
-                ),
-              SectionHeader('connect', padding: padding),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: padding),
-                child: const Column(
+              ],
+            ),
+          ),
+        ),
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(
+            padding,
+            0,
+            padding,
+            bottomInset(context) + 24,
+          ),
+          sliver: SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              crossAxisSpacing: 18,
+              mainAxisSpacing: 12,
+              mainAxisExtent: columns == 1
+                  ? 118
+                  : ContinueCard.heightFor(context, cardWidth),
+            ),
+            itemCount: entries.length,
+            itemBuilder: (context, index) {
+              final entry = entries[index];
+              void resume() => openTitle(context, entry.title, autoplay: true);
+              void info() => openTitle(context, entry.title);
+              void remove() {
+                final animeId = entry.title.animeId;
+                if (animeId != null) {
+                  LibraryStore.instance.removeFromHistory(animeId);
+                }
+              }
+
+              if (columns > 1) {
+                return ContinueCard(
+                  entry: entry,
+                  width: cardWidth,
+                  onTap: resume,
+                  onInfo: info,
+                  onRemove: remove,
+                );
+              }
+              return InkWell(
+                onTap: info,
+                borderRadius: cardRadius,
+                child: Row(
                   children: [
-                    Card(child: _AniListTile()),
-                    Card(child: _MalTile()),
+                    ClipRRect(
+                      borderRadius: cardRadius,
+                      child: SizedBox(
+                        width: 74,
+                        height: 103,
+                        child: NetImage(entry.title.image),
+                      ),
+                    ),
+                    const SizedBox(width: 15),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              entry.title.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            episodeSummary(entry),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(
+                              context,
+                            ).textTheme.bodySmall?.copyWith(color: muted),
+                          ),
+                          const SizedBox(height: 12),
+                          WatchProgressBar(entry.lastProgress?.fraction ?? 0),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton.filledTonal(
+                          tooltip: 'Resume',
+                          onPressed: resume,
+                          icon: const Icon(Icons.play_arrow_rounded),
+                        ),
+                        PopupMenuButton<void>(
+                          icon: const Icon(Icons.more_horiz, color: muted),
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                              onTap: remove,
+                              child: const Text('Remove from history'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ],
                 ),
-              ),
-              SectionHeader('backup', padding: padding),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: padding),
-                child: Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      ListTile(
-                        leading: const Icon(Icons.upload_file),
-                        title: const Text('export library'),
-                        subtitle: const Text(
-                          'favourites and watch progress, as a file',
-                        ),
-                        onTap: _export,
-                      ),
-                      ListTile(
-                        leading: const Icon(Icons.download_outlined),
-                        title: const Text('import library'),
-                        subtitle: const Text(
-                          'merge in a backup, keeping the newer progress',
-                        ),
-                        onTap: _import,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              SizedBox(height: bottomInset(context) + 24),
-            ],
-          );
-        },
-      ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -177,7 +421,7 @@ List<Widget> _stats(BuildContext context, double padding) {
   // Statuses only come with a sync, which runs at startup.
   if (entries.isEmpty && (account.isBusy || account.error != null)) {
     return [
-      SectionHeader('stats', padding: padding),
+      SectionHeader('Stats', padding: padding),
       Padding(
         padding: EdgeInsets.symmetric(horizontal: padding),
         child: Text(
@@ -207,9 +451,9 @@ List<Widget> _stats(BuildContext context, double padding) {
 
   return [
     SectionHeader(
-      'stats',
+      'Stats',
       padding: padding,
-      trailing: TextButton(onPressed: open, child: const Text('view list')),
+      trailing: TextButton(onPressed: open, child: const Text('View list')),
     ),
     Padding(
       padding: EdgeInsets.symmetric(horizontal: padding),
@@ -299,7 +543,7 @@ List<Widget> _localStats(BuildContext context, double padding) {
     ('${library.favourites.length}', 'favourites'),
   ];
   return [
-    SectionHeader('stats', padding: padding),
+    SectionHeader('Stats', padding: padding),
     Padding(
       padding: EdgeInsets.symmetric(horizontal: padding),
       child: LayoutBuilder(
@@ -360,7 +604,7 @@ class _MalTile extends StatelessWidget {
     enabled: false,
     leading: Icon(Icons.account_circle_outlined),
     title: Text('myanimelist'),
-    subtitle: Text('coming soon'),
+    subtitle: Text('Coming soon'),
   );
 }
 

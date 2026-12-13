@@ -1,6 +1,6 @@
 # Anigen
 
-**Anigen** is an ad-free anime client for Android, Windows and macOS, built with Flutter. Its scraping logic is ported from [`ani-cli`](https://github.com/pystardust/ani-cli). Titles, artwork and tracking come from [AniList](https://anilist.co).
+**Anigen** is an ad-free anime client for Android, Windows and macOS, built with Flutter. Scraping logic lives in a separate repository ([`anigen-scrapers`](https://github.com/ruck-syu/anigen-scrapers), ported from [`ani-cli`](https://github.com/pystardust/ani-cli)) and loads at runtime. Titles, artwork and tracking come from [AniList](https://anilist.co).
 
 <p align="center">
   <img src="https://img.shields.io/badge/Flutter-%2302569B.svg?style=for-the-badge&logo=Flutter&logoColor=white" alt="Flutter" />
@@ -20,12 +20,12 @@
 - **Search**: results as you type, with filters for sort, format, status, year and genres.
 - **Title pages**: synopsis, score, genres, studio, recommendations and the full episode list, with AniList status, progress and score editing.
 - **My list**: favourites and watch progress saved on your device, with resume from where you left off.
-- **AniList sync**: sign in with AniList to view your lists and update your progress as you watch.
+- **AniList sync**: sign in with AniList to view your lists and update your progress as you watch. On macOS, Anigen saves the token and expiry in an unencrypted, owner-only file in the app’s Application Support directory instead of Keychain. Signing out deletes the file.
 - **Player**: built on MPV via [media_kit](https://github.com/media-kit/media-kit). It has subtitles, playback speed, double-tap seeking, hold to speed up, and autoplay of the next episode.
 - **Skip intro**: opening and ending timestamps from [AniSkip](https://api.aniskip.com).
-- **Remote scraper config**: the source site's settings load from this repo, so a site change can be fixed without a new release.
+- **Remote JS scrapers**: executable scraper scripts load from [`anigen-scrapers`](https://github.com/ruck-syu/anigen-scrapers) (or any custom repo set in settings), so site, selector, or stream-extractor changes ship without a new app release.
 - **Large screens**: layouts for tablets and desktop windows.
-- **Updates**: the app tells you when a new release is out. Android installs it from inside the app; on Windows and macOS the notice opens the release page.
+- **Updates**: the app tells you when a new release is out and updates with one click on Android, Windows and macOS (with SHA-256 verification).
 - **No ads, no accounts required, no tracking.**
 
 ---
@@ -52,11 +52,12 @@ Requirements:
 - For macOS: Xcode.
 
 ```bash
-git clone --recurse-submodules https://github.com/ruck-syu/Anigen.git
+git clone https://github.com/ruck-syu/Anigen.git
 cd Anigen
 fvm flutter pub get
 
 fvm flutter run                                              # debug, on a connected device
+
 fvm flutter build apk --release --target-platform=android-arm64
 fvm flutter build windows --release
 fvm flutter build macos --release
@@ -79,6 +80,8 @@ keyPassword=...
 
 Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml). It builds Android, Windows and macOS and publishes them as a single GitHub release.
 
+Scrapers are downloaded at runtime, not bundled in release or debug builds. The first download requires a network connection. Anigen can reuse the last validated scraper on later launches.
+
 - The version is `vMAJOR.MINOR.PATCH`. `MAJOR.MINOR` comes from `pubspec.yaml`, and the patch is one more than the newest tag in that series.
 - To start a new series, bump the minor (or major) version in `pubspec.yaml`.
 - The Android versionCode is derived from the version (`1.6.2` → `1060002`), so it always increases.
@@ -92,7 +95,7 @@ Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/re
 - [media_kit](https://github.com/media-kit/media-kit): MPV-based playback
 - [AniList GraphQL API](https://docs.anilist.co): metadata, lists and tracking
 - [AniSkip API](https://api.aniskip.com): intro and outro timestamps
-- `http` and `html`: scraping
+- `js_interpreter`, `http` and `html`: runtime JavaScript scraper execution
 - `shared_preferences` and `flutter_secure_storage`: local library and AniList sign-in
 
 ---
@@ -103,7 +106,7 @@ Every push to `main` runs [`.github/workflows/release.yml`](.github/workflows/re
 - **[AniList](https://anilist.co)**: anime metadata, artwork and list tracking.
 - **[AniSkip](https://github.com/lexesjan/typescript-aniskip-extension)**: community intro and outro timestamps.
 - **[media_kit](https://github.com/media-kit/media-kit)**: the playback engine.
-- **[JetBrains Mono](https://www.jetbrains.com/lp/mono/)** and **[Bebas Neue](https://github.com/dharmatype/Bebas-Neue)**: fonts, bundled under the SIL Open Font License (see `assets/fonts`).
+- **Plus Jakarta Sans**, **[JetBrains Mono](https://www.jetbrains.com/lp/mono/)** and **[Bebas Neue](https://github.com/dharmatype/Bebas-Neue)**: fonts bundled under the SIL Open Font License (see `assets/fonts`).
 
 Anigen is not affiliated with, endorsed by or sponsored by any of the projects, services or sites above.
 
