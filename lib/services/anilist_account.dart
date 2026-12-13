@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:anigen/providers/anilist_client.dart';
+import 'package:anigen/providers/anilist_provider.dart';
 import 'package:anigen/services/library_store.dart';
 
 /// Your entry for one title on AniList.
@@ -373,7 +374,7 @@ class AniListAccount extends ChangeNotifier {
         cacheable: false,
       );
     }
-    _client.clearCache();
+    // Only _entries holds your list; cached catalogue data never includes it
     _entries.remove(id);
     notifyListeners();
   }
@@ -407,8 +408,9 @@ class AniListAccount extends ChangeNotifier {
     _remember(saved, title);
   }
 
+  /// Your list lives only in [_entries], never in the client's cache, so a
+  /// save doesn't throw away the catalogue the other screens are showing.
   void _remember(Map<String, dynamic> saved, LibraryTitle title) {
-    _client.clearCache();
     final raw = saved['SaveMediaListEntry'] as Map<String, dynamic>?;
     final entry = raw == null ? null : _parseEntry(raw, fallback: title);
     if (entry == null) return;
@@ -455,6 +457,8 @@ class AniListAccount extends ChangeNotifier {
     final data = await _client.request(
       r'query ($malId: Int) { Media(idMal: $malId, type: ANIME) { id } }',
       variables: {'malId': title.malId},
+      // A title's ids never change. In memory only, like all AniList data
+      ttl: AniListProvider.malMappingTtl,
     );
     return (data['Media'] as Map<String, dynamic>?)?['id'] as int?;
   }
