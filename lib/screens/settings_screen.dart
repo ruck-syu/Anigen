@@ -380,7 +380,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: const Text('settings')),
+      appBar: AppBar(
+        title: Text(
+          'Settings',
+          style: Theme.of(context).textTheme.headlineMedium,
+        ),
+      ),
       body: ListenableBuilder(
         listenable: _library,
         builder: (context, _) => ListView(

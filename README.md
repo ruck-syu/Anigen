@@ -106,7 +106,7 @@ Scrapers are downloaded at runtime, not bundled in release or debug builds. The 
 - **[AniList](https://anilist.co)**: anime metadata, artwork and list tracking.
 - **[AniSkip](https://github.com/lexesjan/typescript-aniskip-extension)**: community intro and outro timestamps.
 - **[media_kit](https://github.com/media-kit/media-kit)**: the playback engine.
-- **[JetBrains Mono](https://www.jetbrains.com/lp/mono/)** and **[Bebas Neue](https://github.com/dharmatype/Bebas-Neue)**: fonts, bundled under the SIL Open Font License (see `assets/fonts`).
+- **Plus Jakarta Sans**, **[JetBrains Mono](https://www.jetbrains.com/lp/mono/)** and **[Bebas Neue](https://github.com/dharmatype/Bebas-Neue)**: fonts bundled under the SIL Open Font License (see `assets/fonts`).
 
 Anigen is not affiliated with, endorsed by or sponsored by any of the projects, services or sites above.
 

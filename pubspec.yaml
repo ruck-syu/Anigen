@@ -89,10 +89,14 @@ flutter:
     # Shown on the licences page
     - assets/fonts/OFL-JetBrainsMono.txt
     - assets/fonts/OFL-BebasNeue.txt
+    - assets/fonts/OFL-PlusJakartaSans.txt
 
   # Bundled rather than fetched at runtime, so desktop builds and offline
   # launches get the right fonts from the first frame
   fonts:
+    - family: PlusJakartaSans
+      fonts:
+        - asset: assets/fonts/PlusJakartaSans.ttf
     - family: JetBrainsMono
       fonts:
         - asset: assets/fonts/JetBrainsMono-Regular.ttf
