@@ -28,19 +28,30 @@ class _GenreAnimeScreenState extends State<GenreAnimeScreen> {
     _loadAnime();
   }
 
-  Future<void> _loadAnime() async {
+  /// Also called with a fresh list after a stale one was shown; only the
+  /// data changes, so the grid keeps its scroll position.
+  void _show(List<AniListMedia> anime) {
+    if (!mounted) return;
+    setState(() {
+      _animeList = anime.take(50).toList();
+      _isLoading = false;
+      _error = null;
+    });
+  }
+
+  Future<void> _loadAnime({bool refresh = false}) async {
     setState(() {
       _isLoading = true;
       _error = null;
     });
 
     try {
-      final anime = await _provider.getAnimeByGenre(widget.genre);
-      if (!mounted) return;
-      setState(() {
-        _animeList = anime.take(50).toList();
-        _isLoading = false;
-      });
+      final anime = await _provider.getAnimeByGenre(
+        widget.genre,
+        refresh: refresh,
+        onUpdate: _show,
+      );
+      _show(anime);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -83,14 +94,10 @@ class _GenreAnimeScreenState extends State<GenreAnimeScreen> {
                 ),
               )
             : RefreshIndicator(
-                onRefresh: _loadAnime,
+                onRefresh: () => _loadAnime(refresh: true),
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final screenWidth = constraints.maxWidth;
-                    final isDesktop = screenWidth > 600;
-                    final crossAxisCount = isDesktop ? 5 : 3;
-                    final childAspectRatio = isDesktop ? 0.56 : 0.5;
-
                     return GridView.builder(
                       padding: EdgeInsets.fromLTRB(
                         16,
@@ -98,18 +105,14 @@ class _GenreAnimeScreenState extends State<GenreAnimeScreen> {
                         16,
                         bottomInset(context) + 16,
                       ),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: crossAxisCount,
-                        childAspectRatio: childAspectRatio,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 16,
-                      ),
+                      gridDelegate: posterGrid(context, screenWidth, 16),
                       itemCount: _animeList.length,
                       itemBuilder: (context, index) {
                         final anime = _animeList[index];
                         return PosterCard(
                           title: anime.title,
                           image: anime.image,
+                          score: anime.scoreOutOfTen,
                           width: double.infinity,
                           onTap: () =>
                               openTitle(context, titleFromAnilist(anime)),

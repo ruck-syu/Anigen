@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:anigen/theme.dart';
 import 'package:anigen/models/anilist_media.dart';
 import 'package:anigen/models/anime.dart';
 import 'package:anigen/providers/anilist_provider.dart';
@@ -7,6 +8,7 @@ import 'package:anigen/providers/source_matcher.dart';
 import 'package:anigen/services/anilist_account.dart';
 import 'package:anigen/services/library_store.dart';
 import 'package:anigen/services/playback_controller.dart';
+import 'package:anigen/widgets/hero_artwork.dart';
 import 'package:anigen/widgets/title_cards.dart';
 
 /// Details page for a show. Works from an AniList or MyAnimeList id
@@ -115,7 +117,10 @@ class _TitleScreenState extends State<TitleScreen> {
           "couldn't find a stream for this show, try changing the source",
         );
       }
-      var episodes = await AnimeProvider().getEpisodes(source.animeId!);
+      var episodes = await AnimeProvider().getEpisodes(
+        source.animeId!,
+        status: _info?.status,
+      );
 
       // Older versions matched on title alone and could land on another
       // season. If a remembered source's episode count is clearly off,
@@ -130,6 +135,7 @@ class _TitleScreenState extends State<TitleScreen> {
         if (found != null && found.animeId != source.animeId) {
           final foundEpisodes = await AnimeProvider().getEpisodes(
             found.animeId!,
+            status: _info?.status,
           );
           if ((foundEpisodes.length - expected).abs() <
               (episodes.length - expected).abs()) {
@@ -204,7 +210,10 @@ class _TitleScreenState extends State<TitleScreen> {
       _sourceError = null;
     });
     try {
-      final episodes = await AnimeProvider().getEpisodes(source.animeId!);
+      final episodes = await AnimeProvider().getEpisodes(
+        source.animeId!,
+        status: _info?.status,
+      );
       if (mounted) setState(() => _episodes = episodes);
     } catch (e) {
       if (mounted) setState(() => _sourceError = e.toString());
@@ -281,6 +290,14 @@ class _TitleScreenState extends State<TitleScreen> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppBar(
+        leading: Center(
+          child: IconButton.filledTonal(
+            tooltip: 'Back',
+            style: IconButton.styleFrom(backgroundColor: Colors.black54),
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: () => Navigator.of(context).maybePop(),
+          ),
+        ),
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
       ),
@@ -288,22 +305,7 @@ class _TitleScreenState extends State<TitleScreen> {
         listenable: Listenable.merge([_library, _playback]),
         builder: (context, _) => CustomScrollView(
           slivers: [
-            if (wide)
-              SliverToBoxAdapter(child: _buildWideHeader())
-            else ...[
-              SliverToBoxAdapter(child: _buildHeader()),
-              SliverToBoxAdapter(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: _maxWidth),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: _buildDetails(wide: false),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            SliverToBoxAdapter(child: _buildHeader(width, wide)),
             SliverToBoxAdapter(
               child: Center(
                 child: ConstrainedBox(
@@ -332,75 +334,83 @@ class _TitleScreenState extends State<TitleScreen> {
   /// How wide the page's content gets on big screens.
   static const _maxWidth = 1100.0;
 
-  /// Blurred, zoomed poster as the backdrop, fading into the page.
-  List<Widget> _backdrop() => [
-    SoftBackdrop(_title.image, decodeWidth: 24, opacity: 0.55),
-    DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Colors.black.withValues(alpha: 0.3),
-            Theme.of(context).scaffoldBackgroundColor,
-          ],
-        ),
-      ),
-    ),
-  ];
-
-  Widget _poster(double height) => Container(
-    height: height,
-    width: height * 2 / 3,
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(10),
-      boxShadow: const [
-        BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8)),
-      ],
-    ),
-    clipBehavior: Clip.antiAlias,
-    child: NetImage(_title.image),
-  );
-
-  Widget _buildHeader() {
-    final topPadding = MediaQuery.paddingOf(context).top + kToolbarHeight;
-    const posterHeight = 240.0;
-    return SizedBox(
-      height: topPadding + posterHeight + 24,
-      child: Stack(
-        fit: StackFit.expand,
+  Widget _buildHeader(double width, bool wide) {
+    final top = MediaQuery.paddingOf(context).top + kToolbarHeight;
+    final gutter = pageGutter(width);
+    if (width < mediumWidth) {
+      final posterTop = top + 12;
+      final banner = _info?.banner;
+      return Stack(
         children: [
-          ..._backdrop(),
+          if (banner != null && banner.isNotEmpty)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: posterTop + width * 0.16,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  NetImage(
+                    banner,
+                    alignment: const Alignment(0.44, 0),
+                    fallback: const ColoredBox(color: panel),
+                  ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.black54, Colors.transparent, crust],
+                        stops: [0, 0.48, 1],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Padding(
-            padding: EdgeInsets.only(top: topPadding),
-            child: Center(child: _poster(posterHeight)),
+            padding: EdgeInsets.fromLTRB(gutter, posterTop, gutter, 16),
+            child: _buildDetails(
+              wide: false,
+              posterWidth: (width * 0.275).clamp(82.0, 132.0),
+            ),
           ),
         ],
-      ),
-    );
-  }
-
-  /// Poster beside the details, so a big screen doesn't open on a lone
-  /// centred poster with everything else below the fold.
-  Widget _buildWideHeader() {
-    final topPadding = MediaQuery.paddingOf(context).top + kToolbarHeight;
+      );
+    }
     return Stack(
       children: [
-        Positioned.fill(
-          child: Stack(fit: StackFit.expand, children: _backdrop()),
+        Positioned(
+          left: 0,
+          top: 0,
+          right: 0,
+          bottom: wide ? 0 : null,
+          height: wide ? null : top + (width * 0.60).clamp(180.0, 340.0),
+          child: HeroArtwork(
+            banner: _info?.banner,
+            cover: _title.image,
+            wide: wide,
+          ),
         ),
         Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: _maxWidth),
             child: Padding(
-              padding: EdgeInsets.fromLTRB(32, topPadding + 8, 32, 20),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _poster(360),
-                  const SizedBox(width: 32),
-                  Expanded(child: _buildDetails(wide: true)),
-                ],
+              padding: EdgeInsets.fromLTRB(
+                gutter,
+                top + (wide ? 12 : (width * 0.43).clamp(130.0, 245.0)),
+                gutter,
+                16,
+              ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: wide ? 570 : double.infinity,
+                  ),
+                  child: _buildDetails(wide: wide),
+                ),
               ),
             ),
           ),
@@ -409,7 +419,7 @@ class _TitleScreenState extends State<TitleScreen> {
     );
   }
 
-  Widget _buildDetails({required bool wide}) {
+  Widget _buildDetails({required bool wide, double? posterWidth}) {
     final theme = Theme.of(context);
     final info = _info;
     final history = _library.historyFor(_source?.animeId);
@@ -419,11 +429,7 @@ class _TitleScreenState extends State<TitleScreen> {
         _playback.title?.animeId == _source?.animeId;
 
     final meta = <Widget>[
-      if (info?.score != null)
-        Text(
-          '★ ${info!.scoreOutOfTen!.toStringAsFixed(1)}',
-          style: const TextStyle(color: green, fontWeight: FontWeight.w700),
-        ),
+      if (info?.scoreOutOfTen != null) ScoreLabel(info!.scoreOutOfTen!),
       if (info?.seasonYear != null) Text('${info!.seasonYear}'),
       if (info?.format != null) _Badge(info!.format!),
       if (info?.episodes != null)
@@ -434,30 +440,32 @@ class _TitleScreenState extends State<TitleScreen> {
       if (info?.isAiring ?? false) const _Badge('airing'),
     ];
 
-    String playLabel = 'play';
+    String playLabel = 'Play';
     if (isPlayingThis) {
-      playLabel = 'now playing · E${_playback.episode?.number}';
+      playLabel = 'Now playing · E${_playback.episode?.number}';
     } else if (history != null && resume != null) {
       playLabel = resume.number == history.lastEpisode
-          ? 'resume E${resume.number}'
-          : 'play E${resume.number}';
+          ? 'Resume episode ${resume.number}'
+          : 'Play episode ${resume.number}';
     }
     final resumeProgress = resume == null
         ? null
         : history?.episodes[resume.number];
 
-    final align = wide ? TextAlign.start : TextAlign.center;
-    return Column(
+    final heading = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
           _title.title,
-          textAlign: align,
           style:
               (wide
                       ? theme.textTheme.headlineMedium
                       : theme.textTheme.headlineSmall)
-                  ?.copyWith(fontWeight: FontWeight.w800),
+                  ?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    fontSize: posterWidth == null ? null : 22,
+                    height: posterWidth == null ? null : 1.2,
+                  ),
         ),
         if (info != null &&
             info.titleRomaji != null &&
@@ -466,19 +474,47 @@ class _TitleScreenState extends State<TitleScreen> {
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               info.titleRomaji!,
-              textAlign: align,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
           ),
-        const SizedBox(height: 10),
+      ],
+    );
+    final cover = _title.image;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (posterWidth != null && cover != null && cover.isNotEmpty)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              SizedBox(
+                width: posterWidth,
+                height: posterWidth * 1.5,
+                child: ClipRRect(
+                  borderRadius: cardRadius,
+                  child: NetImage(cover),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 32, bottom: 4),
+                  child: heading,
+                ),
+              ),
+            ],
+          )
+        else
+          heading,
+        SizedBox(height: posterWidth == null ? 10 : 18),
         DefaultTextStyle.merge(
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
           child: Wrap(
-            alignment: wide ? WrapAlignment.start : WrapAlignment.center,
+            alignment: WrapAlignment.start,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 10,
             runSpacing: 6,
@@ -486,188 +522,191 @@ class _TitleScreenState extends State<TitleScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        _fitPlayBlock(
-          wide,
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                height: 48,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: theme.colorScheme.onSurface,
-                    foregroundColor: crust,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(6),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: wide ? 410 : double.infinity),
+            child: Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                     ),
-                  ),
-                  onPressed: _episodes == null || _episodes!.isEmpty
-                      ? null
-                      : isPlayingThis
-                      ? _playback.expand
-                      : () => _play(),
-                  icon: _episodes == null && _sourceError == null
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: crust,
+                    onPressed: _episodes == null || _episodes!.isEmpty
+                        ? null
+                        : isPlayingThis
+                        ? _playback.expand
+                        : () => _play(),
+                    icon: _episodes == null && _sourceError == null
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            isPlayingThis
+                                ? Icons.open_in_full
+                                : Icons.play_arrow_rounded,
                           ),
-                        )
-                      : Icon(
-                          isPlayingThis ? Icons.open_in_full : Icons.play_arrow,
-                        ),
-                  label: Text(
-                    _episodes == null && _sourceError == null
-                        ? 'finding episodes'
-                        : playLabel,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                    label: Text(
+                      _episodes == null && _sourceError == null
+                          ? 'Finding episodes'
+                          : playLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
-              ),
-              if (resumeProgress != null && !isPlayingThis) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(2),
-                        child: WatchProgressBar(resumeProgress.fraction),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: _library.isFavourite(_title)
+                      ? 'Remove from favourites'
+                      : 'Add to favourites',
+                  onPressed: _toggleFavourite,
+                  style: IconButton.styleFrom(
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: cardRadius,
+                    ),
+                    fixedSize: const Size.square(48),
+                  ),
+                  icon: _library.isFavourite(_title)
+                      ? const Icon(Icons.favorite_rounded, color: accent)
+                      : const Icon(Icons.favorite_border_rounded),
+                ),
+                const SizedBox(width: 4),
+                ListenableBuilder(
+                  listenable: AniListAccount.instance,
+                  builder: (context, _) {
+                    final tracked =
+                        AniListAccount.instance.entryFor(_anilistId) != null;
+                    return IconButton(
+                      tooltip: 'AniList tracking',
+                      onPressed: _openTracking,
+                      icon: Icon(
+                        tracked ? Icons.playlist_add_check : Icons.playlist_add,
+                        color: tracked ? accent : Colors.white,
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${((resumeProgress.durationMs - resumeProgress.positionMs) / 60000).ceil()}m left',
-                      style: theme.textTheme.labelSmall,
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ],
-            ],
+            ),
           ),
         ),
+        if (resumeProgress != null &&
+            !isPlayingThis &&
+            !resumeProgress.isWatched &&
+            resumeProgress.durationMs > 0) ...[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 410),
+              child: Row(
+                children: [
+                  Expanded(child: WatchProgressBar(resumeProgress.fraction)),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${((resumeProgress.durationMs - resumeProgress.positionMs) / 60000).ceil()} min left',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontFamily: mono,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         if (_sourceError != null) ...[
           const SizedBox(height: 12),
           Text(
             _sourceError!,
-            textAlign: align,
+            textAlign: TextAlign.start,
             style: TextStyle(color: theme.colorScheme.error),
           ),
-          Row(
-            mainAxisAlignment: wide
-                ? MainAxisAlignment.start
-                : MainAxisAlignment.center,
+          Wrap(
+            alignment: wide ? WrapAlignment.start : WrapAlignment.center,
             children: [
               TextButton.icon(
                 onPressed: _resolveSource,
                 icon: const Icon(Icons.refresh),
-                label: const Text('retry'),
+                label: const Text('Retry'),
               ),
               TextButton.icon(
                 onPressed: _changeSource,
                 icon: const Icon(Icons.swap_horiz),
-                label: const Text('pick source'),
+                label: const Text('Pick source'),
               ),
             ],
           ),
         ],
         if (info?.description != null) ...[
-          const SizedBox(height: 16),
-          GestureDetector(
+          const SizedBox(height: 14),
+          InkWell(
             onTap: () =>
                 setState(() => _descriptionExpanded = !_descriptionExpanded),
             child: AnimatedSize(
               duration: const Duration(milliseconds: 200),
-              alignment: Alignment.topCenter,
-              child: Text(
-                info!.description!,
-                maxLines: _descriptionExpanded ? null : 4,
-                overflow: _descriptionExpanded ? null : TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+              alignment: Alignment.topLeft,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    info!.description!,
+                    maxLines: _descriptionExpanded ? null : 3,
+                    overflow: _descriptionExpanded
+                        ? null
+                        : TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: const Color(0xFFD3D3DC),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      _descriptionExpanded ? 'Show less' : 'More',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
         ],
-        if (info != null && info.genres.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          _LabeledLine('genres', info.genres.join(', ')),
+        if (info != null &&
+            (_descriptionExpanded || info.description == null)) ...[
+          if (info.genres.isNotEmpty)
+            _LabeledLine('Genres', info.genres.join(', ')),
+          if (info.studios.isNotEmpty)
+            _LabeledLine('Studio', info.studios.join(', ')),
         ],
-        if (info != null && info.studios.isNotEmpty)
-          _LabeledLine('studio', info.studios.join(', ')),
-        const SizedBox(height: 12),
-        Row(
-          mainAxisAlignment: wide
-              ? MainAxisAlignment.start
-              : MainAxisAlignment.spaceEvenly,
-          children: [
-            _ActionIcon(
-              icon: _library.isFavourite(_title)
-                  ? Icons.favorite
-                  : Icons.favorite_border,
-              label: 'favourite',
-              onTap: _toggleFavourite,
-            ),
-            ListenableBuilder(
-              listenable: AniListAccount.instance,
-              builder: (context, _) {
-                final account = AniListAccount.instance;
-                final tracked = account.entryFor(_anilistId) != null;
-                return _ActionIcon(
-                  icon: tracked ? Icons.playlist_add_check : Icons.playlist_add,
-                  label: 'tracking',
-                  color: !account.isSignedIn
-                      ? theme.disabledColor
-                      : tracked
-                      ? theme.colorScheme.primary
-                      : null,
-                  onTap: _openTracking,
-                );
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
       ],
     );
   }
-
-  /// A full-width play button is a long bar on a desktop; keep it
-  /// button-sized there.
-  Widget _fitPlayBlock(bool wide, Widget child) => wide
-      ? Align(
-          alignment: Alignment.centerLeft,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
-            child: child,
-          ),
-        )
-      : child;
 
   Widget _buildTabs() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Divider(height: 1),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
               _TabLabel(
-                label: 'episodes',
+                label: 'Episodes',
                 selected: _tab == _Tab.episodes,
                 onTap: () => setState(() => _tab = _Tab.episodes),
               ),
               // Only worth a tab when there is more than this one title
               if (_seasons.length > 1)
                 _TabLabel(
-                  label: 'seasons',
+                  label: 'Seasons',
                   selected: _tab == _Tab.seasons,
                   onTap: () => setState(() => _tab = _Tab.seasons),
                 ),
               if (_anilistId != null || _malId != null)
                 _TabLabel(
-                  label: 'more like this',
+                  label: 'More like this',
                   selected: _tab == _Tab.moreLikeThis,
                   onTap: () => setState(() => _tab = _Tab.moreLikeThis),
                 ),
@@ -696,12 +735,13 @@ class _TitleScreenState extends State<TitleScreen> {
         const SliverToBoxAdapter(
           child: Padding(
             padding: EdgeInsets.all(32),
-            child: Center(child: Text('no episodes available')),
+            child: Center(child: Text('No episodes available')),
           ),
         ),
       ];
     }
     final history = _library.historyFor(_source?.animeId);
+    final resume = _resumeEpisode;
     final playing = _playback.title?.animeId == _source?.animeId
         ? _playback.episode?.url
         : null;
@@ -710,6 +750,7 @@ class _TitleScreenState extends State<TitleScreen> {
       image: _title.image,
       progress: history?.episodes[episode.number],
       isPlaying: episode.url == playing,
+      isResume: playing == null && history != null && episode == resume,
       onTap: () => _play(episode),
     );
     if (wide) {
@@ -721,10 +762,10 @@ class _TitleScreenState extends State<TitleScreen> {
             vertical: 8,
           ),
           sliver: SliverGrid.builder(
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 2,
               crossAxisSpacing: 8,
-              mainAxisExtent: 76,
+              mainAxisExtent: EpisodeTile.extent(context),
             ),
             itemCount: episodes.length,
             itemBuilder: (context, index) => tile(episodes[index]),
@@ -798,6 +839,7 @@ class _TitleScreenState extends State<TitleScreen> {
           return PosterCard(
             title: media.title,
             image: media.image,
+            score: media.scoreOutOfTen,
             width: double.infinity,
             showTitle: false,
             onTap: () => openTitle(context, titleFromAnilist(media)),
@@ -809,10 +851,20 @@ class _TitleScreenState extends State<TitleScreen> {
 }
 
 class EpisodeTile extends StatelessWidget {
+  static const baseExtent = 82.0;
+  static double extent(BuildContext context) =>
+      baseExtent +
+      (MediaQuery.textScalerOf(context).scale(16) - 16).clamp(
+            0.0,
+            double.infinity,
+          ) *
+          3;
+
   final Episode episode;
   final String? image;
   final EpisodeProgress? progress;
   final bool isPlaying;
+  final bool isResume;
   final VoidCallback onTap;
 
   const EpisodeTile({
@@ -821,6 +873,7 @@ class EpisodeTile extends StatelessWidget {
     required this.image,
     required this.progress,
     required this.isPlaying,
+    this.isResume = false,
     required this.onTap,
   });
 
@@ -830,26 +883,33 @@ class EpisodeTile extends StatelessWidget {
     final progress = this.progress;
     String status = '';
     if (isPlaying) {
-      status = 'now playing';
+      status = 'Now playing';
     } else if (progress != null) {
       status = progress.isWatched
-          ? 'watched'
+          ? 'Watched'
           : '${((progress.durationMs - progress.positionMs) / 60000).ceil()}m left';
     }
+    final highlighted = isPlaying || isResume;
     return InkWell(
       onTap: onTap,
+      borderRadius: cardRadius,
       child: Container(
-        height: 76,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        color: isPlaying
-            ? theme.colorScheme.primary.withValues(alpha: 0.12)
-            : null,
+        height: extent(context) - 6,
+        margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: highlighted ? accent.withValues(alpha: 0.09) : null,
+          borderRadius: cardRadius,
+          border: highlighted
+              ? Border.all(color: accent.withValues(alpha: 0.32))
+              : null,
+        ),
         child: Row(
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(6),
               child: SizedBox(
-                width: 112,
+                width: MediaQuery.sizeOf(context).width < 360 ? 80 : 108,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -885,7 +945,9 @@ class EpisodeTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'episode ${episode.number}',
+                    'Episode ${episode.number}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyLarge?.copyWith(
                       fontWeight: FontWeight.w600,
                       color: isPlaying ? theme.colorScheme.primary : null,
@@ -894,8 +956,12 @@ class EpisodeTile extends StatelessWidget {
                   if (status.isNotEmpty)
                     Text(
                       status,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: highlighted
+                            ? accent
+                            : theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
                 ],
@@ -1336,43 +1402,6 @@ class _LabeledLine extends StatelessWidget {
   }
 }
 
-class _ActionIcon extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final Color? color;
-
-  const _ActionIcon({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Column(
-          children: [
-            Icon(icon, color: color ?? Theme.of(context).colorScheme.onSurface),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: Theme.of(
-                context,
-              ).textTheme.labelSmall?.copyWith(color: color),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _TabLabel extends StatelessWidget {
   final String label;
   final bool selected;
@@ -1394,8 +1423,8 @@ class _TabLabel extends StatelessWidget {
         margin: const EdgeInsets.only(right: 20),
         decoration: BoxDecoration(
           border: Border(
-            top: BorderSide(
-              color: selected ? theme.colorScheme.error : Colors.transparent,
+            bottom: BorderSide(
+              color: selected ? theme.colorScheme.primary : Colors.transparent,
               width: 3,
             ),
           ),
@@ -1501,7 +1530,7 @@ class _SourcePickerState extends State<_SourcePicker> {
                                   ?anime.type,
                                   if (anime.episodes != null)
                                     '${anime.episodes} '
-                                        '${anime.episodes == 1 ? 'episode' : 'episodes'}',
+                                        '${anime.episodes == 1 ? 'episode' : 'Episodes'}',
                                 ].join(' · '),
                               ),
                         onTap: () => Navigator.pop(context, anime),
