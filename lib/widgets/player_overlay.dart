@@ -442,6 +442,7 @@ class _PlayerVideoState extends State<_PlayerVideo> {
       const MaterialDesktopFullscreenButton(),
     ];
     final desktopTheme = MaterialDesktopVideoControlsThemeData(
+      playAndPauseOnTap: Platform.isMacOS || Platform.isWindows,
       seekBarPositionColor: Theme.of(context).colorScheme.primary,
       seekBarThumbColor: Theme.of(context).colorScheme.primary,
       topButtonBar: [
