@@ -8,6 +8,7 @@ import 'package:anigen/screens/title_screen.dart';
 import 'package:anigen/services/library_store.dart';
 import 'package:anigen/services/playback_controller.dart';
 import 'package:anigen/widgets/title_cards.dart';
+import 'package:anigen/widgets/player_swipe.dart';
 
 const double miniPlayerHeight = 64;
 
@@ -41,33 +42,39 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
   final _videoKey = GlobalKey();
   _PlayerVideo? _video;
   double _dragExtent = 1;
+  bool _panelOpen = true;
 
-  void _onDragStart(DragStartDetails details) {
-    // Take over from any settle animation still running.
+  void _togglePanel() => setState(() => _panelOpen = !_panelOpen);
+
+  void _onDragStart() {
     widget.sheet.stop();
     _dragExtent =
-        (context.size?.height ?? 600) - miniPlayerHeight - widget.miniBottom;
+        ((context.size?.height ?? 600) -
+                miniPlayerHeight -
+                widget.miniBottom -
+                8)
+            .clamp(1.0, double.infinity);
   }
 
-  void _onDragUpdate(DragUpdateDetails details) {
-    widget.sheet.value -= details.primaryDelta! / _dragExtent;
+  void _onDragUpdate(double delta) {
+    widget.sheet.value -= delta / _dragExtent;
   }
 
-  /// Settles with the finger's speed, so a flick carries on instead of
-  /// stopping dead and restarting at a fixed pace.
-  void _onDragEnd(DragEndDetails details) {
-    final velocity = -(details.primaryVelocity ?? 0) / _dragExtent;
-    final expand = velocity.abs() > 0.6
-        ? velocity > 0
-        : widget.sheet.value > 0.5;
-    expand ? _playback.expand() : _playback.minimize();
-    // Replaces the fixed-pace animation that may have just started.
-    widget.sheet.fling(
-      velocity: expand
-          ? velocity.clamp(1.5, double.infinity)
-          : velocity.clamp(double.negativeInfinity, -1.5),
-    );
+  void _settle(bool? expand, double velocity) {
+    final target = expand ?? _playback.isExpanded;
+    if (target != _playback.isExpanded) {
+      target ? _playback.expand() : _playback.minimize();
+    }
+    final speed = (velocity.abs() / _dragExtent).clamp(1.5, 6.0);
+    widget.sheet.fling(velocity: target ? speed : -speed);
   }
+
+  Widget _swipe(Widget child) => PlayerSwipe(
+    onStart: _onDragStart,
+    onUpdate: _onDragUpdate,
+    onSettle: _settle,
+    child: child,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -80,7 +87,6 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
   }
 
   _PlayerVideo _videoFor(bool edgeToEdge) {
-    // Follow playback state rather than the drag so controls don't flicker.
     final expanded = _playback.isExpanded;
     final video = _video;
     if (video != null &&
@@ -110,10 +116,12 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
     final rect = Rect.lerp(miniRect, Offset.zero & size, t)!;
 
     // Where the video sits once expanded, relative to the overlay
-    final landscapePhone = !widget.wide && size.width > size.height;
-    final sidePanel = widget.wide ? 400.0 : 0.0;
+    final edgeToEdge = !widget.wide && size.width > size.height;
+    final sidePanel = widget.wide && _panelOpen
+        ? (size.width * 0.30).clamp(320.0, 400.0)
+        : 0.0;
     Rect fullVideo;
-    if (landscapePhone) {
+    if (edgeToEdge) {
       fullVideo = Offset.zero & size;
     } else {
       final width = size.width - sidePanel;
@@ -141,6 +149,7 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
             ),
           ),
         Positioned.fromRect(
+          key: const ValueKey('player'),
           rect: rect,
           child: Material(
             color: Color.lerp(
@@ -149,11 +158,11 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
               t,
             ),
             elevation: 8 * (1 - t),
-            borderRadius: BorderRadius.circular(lerpDouble(12, 0, t)!),
+            borderRadius: BorderRadius.circular(lerpDouble(16, 0, t)!),
             clipBehavior: Clip.antiAlias,
             child: Stack(
               children: [
-                if (expanded && !landscapePhone)
+                if (expanded && !edgeToEdge)
                   // Status bar area above the video
                   Positioned(
                     left: 0,
@@ -163,40 +172,45 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
                     child: const ColoredBox(color: Colors.black),
                   ),
                 Positioned.fromRect(
+                  key: const ValueKey('video'),
                   rect: video,
-                  child: GestureDetector(
-                    onTap: expanded ? null : _playback.expand,
-                    onVerticalDragStart: _onDragStart,
-                    onVerticalDragUpdate: _onDragUpdate,
-                    onVerticalDragEnd: _onDragEnd,
-                    child: ColoredBox(
-                      color: Colors.black,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          RepaintBoundary(child: _videoFor(landscapePhone)),
-                          if (_playback.isLoading || _playback.error != null)
-                            _LoadingOrError(compact: !expanded),
-                        ],
+                  child: _swipe(
+                    GestureDetector(
+                      onTap: expanded ? null : _playback.expand,
+                      child: ColoredBox(
+                        color: Colors.black,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            RepaintBoundary(
+                              child: _videoFor(edgeToEdge),
+                            ),
+                            if (_playback.isLoading || _playback.error != null)
+                              _LoadingOrError(compact: !expanded),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-                if (miniOpacity > 0)
+                if (miniOpacity > 0 || !_playback.isExpanded)
                   Positioned(
+                    key: const ValueKey('miniControls'),
                     left: miniVideo.width,
                     top: 0,
                     right: 0,
                     height: miniPlayerHeight,
-                    child: Opacity(
-                      opacity: miniOpacity,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _playback.expand,
-                        onVerticalDragStart: _onDragStart,
-                        onVerticalDragUpdate: _onDragUpdate,
-                        onVerticalDragEnd: _onDragEnd,
-                        child: const _MiniControls(),
+                    child: IgnorePointer(
+                      ignoring: miniOpacity == 0,
+                      child: Opacity(
+                        opacity: miniOpacity,
+                        child: _swipe(
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _playback.expand,
+                            child: const _MiniControls(),
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -211,8 +225,9 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
                       child: const _MiniProgress(),
                     ),
                   ),
-                if (detailsOpacity > 0 && !landscapePhone)
+                if ((detailsOpacity > 0 || _playback.isExpanded) && !edgeToEdge)
                   Positioned(
+                    key: const ValueKey('details'),
                     left: 0,
                     top: fullVideo.bottom,
                     width: fullVideo.width,
@@ -223,15 +238,14 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
                         opacity: detailsOpacity,
                         child: _Details(
                           showEpisodes: !widget.wide,
-                          onDragStart: _onDragStart,
-                          onDragUpdate: _onDragUpdate,
-                          onDragEnd: _onDragEnd,
+                          showPanel: _panelOpen ? null : _togglePanel,
+                          wrapSwipe: _swipe,
                           onOpenTitle: widget.onOpenTitle,
                         ),
                       ),
                     ),
                   ),
-                if (detailsOpacity > 0 && widget.wide)
+                if (detailsOpacity > 0 && sidePanel > 0)
                   Positioned(
                     left: fullVideo.right,
                     top: padding.top,
@@ -241,7 +255,7 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
                       ignoring: !expanded,
                       child: Opacity(
                         opacity: detailsOpacity,
-                        child: const _EpisodePanel(),
+                        child: _EpisodePanel(onClose: _togglePanel),
                       ),
                     ),
                   ),
@@ -315,6 +329,24 @@ class _PlayerVideoState extends State<_PlayerVideo> {
     );
     final actions = [
       MaterialCustomButton(
+        icon: const Icon(Icons.playlist_play_rounded),
+        onPressed: () => showDialog<void>(
+          context: context,
+          builder: (dialogContext) => SafeArea(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: SizedBox(
+                width: 360,
+                child: _EpisodePanel(
+                  dismissOnPlay: true,
+                  onClose: () => Navigator.pop(dialogContext),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      MaterialCustomButton(
         icon: const Icon(Icons.subtitles_outlined),
         onPressed: () => showSubtitleSheet(context),
       ),
@@ -372,8 +404,8 @@ class _PlayerVideoState extends State<_PlayerVideo> {
       volumeGesture: false,
       brightnessGesture: false,
       speedUpOnLongPress: true,
-      seekBarPositionColor: Theme.of(context).colorScheme.error,
-      seekBarThumbColor: Theme.of(context).colorScheme.error,
+      seekBarPositionColor: Theme.of(context).colorScheme.primary,
+      seekBarThumbColor: Theme.of(context).colorScheme.primary,
       topButtonBar: topButtonBar,
       primaryButtonBar: primary,
       bottomButtonBar: bottomBar,
@@ -410,9 +442,12 @@ class _PlayerVideoState extends State<_PlayerVideo> {
       const MaterialDesktopFullscreenButton(),
     ];
     final desktopTheme = MaterialDesktopVideoControlsThemeData(
-      seekBarPositionColor: Theme.of(context).colorScheme.error,
-      seekBarThumbColor: Theme.of(context).colorScheme.error,
-      topButtonBar: [minimize],
+      seekBarPositionColor: Theme.of(context).colorScheme.primary,
+      seekBarThumbColor: Theme.of(context).colorScheme.primary,
+      topButtonBar: [
+        minimize,
+        if (widget.edgeToEdge) ...[const Spacer(), ...actions],
+      ],
       bottomButtonBar: desktopBottomBar(fullscreen: false),
     );
 
@@ -456,8 +491,21 @@ class _PlayerVideoState extends State<_PlayerVideo> {
   }
 
   static Widget _controls(VideoState state) {
-    return Stack(
+    final controls = Stack(
       children: [AdaptiveVideoControls(state), const _SkipButtons()],
+    );
+    return Builder(
+      builder: (context) {
+        if (!isFullscreen(context)) return controls;
+        return PlayerSwipe(
+          onSettle: (expand, velocity) async {
+            if (expand != false) return;
+            await exitFullscreen(context);
+            PlaybackController.instance.minimize();
+          },
+          child: controls,
+        );
+      },
     );
   }
 }
@@ -687,7 +735,7 @@ class _MiniProgress extends StatelessWidget {
         return LinearProgressIndicator(
           value: duration > 0 ? (position / duration).clamp(0.0, 1.0) : 0,
           backgroundColor: Colors.transparent,
-          color: Theme.of(context).colorScheme.error,
+          color: Theme.of(context).colorScheme.primary,
         );
       },
     );
@@ -697,16 +745,14 @@ class _MiniProgress extends StatelessWidget {
 /// Title, actions and (on phones) the episode list under the video.
 class _Details extends StatelessWidget {
   final bool showEpisodes;
-  final GestureDragStartCallback onDragStart;
-  final GestureDragUpdateCallback onDragUpdate;
-  final GestureDragEndCallback onDragEnd;
+  final VoidCallback? showPanel;
+  final Widget Function(Widget) wrapSwipe;
   final void Function(LibraryTitle title) onOpenTitle;
 
   const _Details({
     required this.showEpisodes,
-    required this.onDragStart,
-    required this.onDragUpdate,
-    required this.onDragEnd,
+    required this.showPanel,
+    required this.wrapSwipe,
     required this.onOpenTitle,
   });
 
@@ -718,12 +764,8 @@ class _Details extends StatelessWidget {
     final title = playback.title;
     if (title == null) return const SizedBox.shrink();
 
-    final header = GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onVerticalDragStart: onDragStart,
-      onVerticalDragUpdate: onDragUpdate,
-      onVerticalDragEnd: onDragEnd,
-      child: Padding(
+    final header = wrapSwipe(
+      Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -748,7 +790,7 @@ class _Details extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              'episode ${playback.episode?.number} of ${playback.episodes.length}',
+              'Episode ${playback.episode?.number} of ${playback.episodes.length}',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -760,16 +802,22 @@ class _Details extends StatelessWidget {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
+                    if (!showEpisodes && showPanel != null)
+                      _Pill(
+                        icon: Icons.playlist_play_rounded,
+                        label: 'Episodes',
+                        onTap: showPanel,
+                      ),
                     _Pill(
                       icon: Icons.skip_previous,
-                      label: 'previous',
+                      label: 'Previous',
                       onTap: playback.previousEpisode == null
                           ? null
                           : playback.playPrevious,
                     ),
                     _Pill(
                       icon: Icons.skip_next,
-                      label: 'next',
+                      label: 'Next',
                       onTap: playback.nextEpisode == null
                           ? null
                           : playback.playNext,
@@ -779,10 +827,10 @@ class _Details extends StatelessWidget {
                           ? Icons.subtitles_off_outlined
                           : Icons.subtitles_outlined,
                       label: playback.subtitle == null
-                          ? 'subtitles off'
+                          ? 'Subtitles off'
                           : playback.subtitles.length > 1
                           ? playback.subtitle!.label.toLowerCase()
-                          : 'subtitles',
+                          : 'Subtitles',
                       onTap: () => showSubtitleSheet(context),
                     ),
                     _Pill(
@@ -794,7 +842,7 @@ class _Details extends StatelessWidget {
                       icon: library.autoplay
                           ? Icons.toggle_on
                           : Icons.toggle_off,
-                      label: 'autoplay',
+                      label: 'Autoplay',
                       onTap: () => library.setAutoplay(!library.autoplay),
                     ),
                   ],
@@ -818,49 +866,69 @@ class _Details extends StatelessWidget {
 }
 
 class _EpisodePanel extends StatelessWidget {
-  const _EpisodePanel();
+  final VoidCallback onClose;
+  final bool dismissOnPlay;
+
+  const _EpisodePanel({required this.onClose, this.dismissOnPlay = false});
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Text(
-            'episodes',
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surfaceContainer,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 8, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('Episodes', style: theme.textTheme.titleMedium),
+                ),
+                IconButton(
+                  tooltip: 'Close episodes',
+                  onPressed: onClose,
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
           ),
-        ),
-        const Expanded(child: _EpisodeList()),
-      ],
+          const Divider(height: 1),
+          Expanded(
+            child: _EpisodeList(onSelected: dismissOnPlay ? onClose : null),
+          ),
+        ],
+      ),
     );
   }
 }
 
 class _EpisodeList extends StatefulWidget {
-  const _EpisodeList();
+  final VoidCallback? onSelected;
+
+  const _EpisodeList({this.onSelected});
 
   @override
   State<_EpisodeList> createState() => _EpisodeListState();
 }
 
 class _EpisodeListState extends State<_EpisodeList> {
-  static const _extent = 76.0;
   late final ScrollController _controller;
+  bool _initialized = false;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
     final playback = PlaybackController.instance;
     final index = playback.episodes.indexWhere(
       (e) => e.url == playback.episode?.url,
     );
-    // Start with the current episode near the top
     _controller = ScrollController(
-      initialScrollOffset: index > 1 ? (index - 1) * _extent : 0,
+      initialScrollOffset: index > 1
+          ? (index - 1) * EpisodeTile.extent(context)
+          : 0,
     );
   }
 
@@ -882,7 +950,7 @@ class _EpisodeListState extends State<_EpisodeList> {
         final List<Episode> episodes = playback.episodes;
         return ListView.builder(
           controller: _controller,
-          itemExtent: _extent,
+          itemExtent: EpisodeTile.extent(context),
           padding: EdgeInsets.only(
             bottom: MediaQuery.paddingOf(context).bottom,
           ),
@@ -894,7 +962,10 @@ class _EpisodeListState extends State<_EpisodeList> {
               image: playback.title?.image,
               progress: history?.episodes[episode.number],
               isPlaying: episode.url == playback.episode?.url,
-              onTap: () => playback.playEpisode(episode),
+              onTap: () {
+                widget.onSelected?.call();
+                playback.playEpisode(episode);
+              },
             );
           },
         );
@@ -993,7 +1064,7 @@ void showSubtitleSheet(BuildContext context) {
               children: [
                 const ListTile(
                   tileColor: Colors.transparent,
-                  title: Text('subtitles'),
+                  title: Text('Subtitles'),
                 ),
                 if (playback.subtitles.isEmpty)
                   ListTile(
