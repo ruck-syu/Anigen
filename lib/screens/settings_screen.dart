@@ -12,6 +12,7 @@ import 'package:anigen/providers/scraper_store.dart';
 import 'package:anigen/services/app_update.dart';
 import 'package:anigen/services/episode_alerts.dart';
 import 'package:anigen/services/library_store.dart';
+import 'package:anigen/services/persistent_caches.dart';
 import 'package:anigen/widgets/title_cards.dart';
 import 'package:anigen/widgets/update_dialog.dart';
 
@@ -249,23 +250,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  /// The temporary directory is the app's own on Android and in the macOS
-  /// sandbox. On Windows it's shared, so it's left alone.
-  static bool get _ownsTempDir => Platform.isAndroid || Platform.isMacOS;
+  /// The temporary directory is the app's own on Android. On macOS (unsandboxed)
+  /// and Windows it's shared across apps, so it's left alone.
+  static bool get _ownsTempDir => Platform.isAndroid;
 
+  /// Artwork and skip times kept across launches, plus the temporary
+  /// directory where it's the app's own.
   Future<void> _measureCache() async {
-    if (!_ownsTempDir) return;
     var bytes = 0;
     try {
-      final dir = await getTemporaryDirectory();
-      await for (final entity in dir.list(
-        recursive: true,
-        followLinks: false,
-      )) {
-        if (entity is File) bytes += await entity.length();
+      bytes += await PersistentCaches.sizeBytes();
+    } catch (_) {}
+    if (_ownsTempDir) {
+      try {
+        final dir = await getTemporaryDirectory();
+        await for (final entity in dir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File) bytes += await entity.length();
+        }
+      } catch (_) {
+        // Files can vanish mid-walk; whatever was counted will do
       }
-    } catch (_) {
-      // Files can vanish mid-walk; whatever was counted will do
     }
     if (mounted) setState(() => _cacheBytes = bytes);
   }
@@ -273,8 +280,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _clearCache() async {
     final ok = await _confirm(
       'clear cache?',
-      'artwork and anilist data load again as you browse. your list and '
-          'history stay.',
+      'artwork, skip times and anilist data load again as you browse. your '
+          'list and history stay.',
       'clear',
     );
     if (!ok) return;
@@ -282,6 +289,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ..clear()
       ..clearLiveImages();
     AniListClient.instance.clearCache();
+    AnimeProvider.clearCache();
+    // Artwork and skip times on disk; downloads still running don't write
+    // back afterwards
+    await PersistentCaches.clear();
     if (_ownsTempDir) {
       try {
         final dir = await getTemporaryDirectory();

@@ -6,7 +6,9 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:anigen/models/anime.dart';
 import 'package:anigen/providers/anime_provider.dart';
+import 'package:anigen/services/http_cache.dart';
 import 'package:anigen/services/library_store.dart';
+import 'package:anigen/services/persistent_caches.dart';
 
 /// An opening or ending, from aniskip.
 class SkipInterval {
@@ -384,38 +386,57 @@ class PlaybackController extends ChangeNotifier {
     return done.future;
   }
 
+  /// Skip times go through the skip-time disk cache: kept for 30 days,
+  /// trusted for as long as aniskip's `max-age` says (five minutes), then
+  /// revalidated with their ETag, and shown as stored while offline.
+  /// Failures and "none known yet" answers are not stored.
+  static Future<void> clearSkipTimes() => PersistentCaches.skipTimes.clear();
+
   Future<void> _loadSkipTimes(int? malId, String episode, int request) async {
     final number = int.tryParse(episode);
     if (malId == null || number == null) return;
     try {
-      final response = await http
-          .get(
-            Uri.parse(
-              'https://api.aniskip.com/v2/skip-times/$malId/$number'
-              '?types=op&types=ed&episodeLength=0',
-            ),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (request != _request || response.statusCode != 200) return;
-
-      final results = jsonDecode(response.body)['results'] as List? ?? [];
-      skips = [
-        for (final r in results)
-          SkipInterval(
-            r['skipType'] as String,
-            Duration(
-              milliseconds: ((r['interval']['startTime'] as num) * 1000)
-                  .round(),
-            ),
-            Duration(
-              milliseconds: ((r['interval']['endTime'] as num) * 1000).round(),
-            ),
-          ),
-      ];
+      final found = await fetchSkipTimes(malId, number);
+      if (request != _request) return;
+      skips = found;
       notifyListeners();
     } catch (e) {
       // Skip buttons are a nice-to-have
     }
+  }
+
+  @visibleForTesting
+  static Future<List<SkipInterval>> fetchSkipTimes(
+    int malId,
+    int number, {
+    HttpCache? cache,
+  }) async {
+    final Uint8List body;
+    try {
+      body = await (cache ?? PersistentCaches.skipTimes).get(
+        Uri.parse(
+          'https://api.aniskip.com/v2/skip-times/$malId/$number'
+          '?types=op&types=ed&episodeLength=0',
+        ),
+      );
+    } on HttpStatusException catch (e) {
+      // aniskip answers 404 for an episode nobody has timed yet
+      if (e.statusCode == 404) return const [];
+      rethrow;
+    }
+    final results = jsonDecode(utf8.decode(body))['results'] as List? ?? [];
+    return [
+      for (final r in results)
+        SkipInterval(
+          r['skipType'] as String,
+          Duration(
+            milliseconds: ((r['interval']['startTime'] as num) * 1000).round(),
+          ),
+          Duration(
+            milliseconds: ((r['interval']['endTime'] as num) * 1000).round(),
+          ),
+        ),
+    ];
   }
 
   static List<SubtitleOption> _subtitleOptions(Map<String, String> stream) {
