@@ -20,7 +20,7 @@
 - **Search**: results as you type, with filters for sort, format, status, year and genres.
 - **Title pages**: synopsis, score, genres, studio, recommendations and the full episode list, with AniList status, progress and score editing.
 - **My list**: favourites and watch progress saved on your device, with resume from where you left off.
-- **AniList sync**: sign in with AniList to view your lists and update your progress as you watch.
+- **AniList sync**: sign in with AniList to view your lists and update your progress as you watch. On macOS, Anigen saves the token and expiry in an unencrypted, owner-only file in the app’s Application Support directory instead of Keychain. Signing out deletes the file.
 - **Player**: built on MPV via [media_kit](https://github.com/media-kit/media-kit). It has subtitles, playback speed, double-tap seeking, hold to speed up, and autoplay of the next episode.
 - **Skip intro**: opening and ending timestamps from [AniSkip](https://api.aniskip.com).
 - **Remote JS scrapers**: executable scraper scripts load from [`anigen-scrapers`](https://github.com/ruck-syu/anigen-scrapers) (or any custom repo set in settings), so site, selector, or stream-extractor changes ship without a new app release.

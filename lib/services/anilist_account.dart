@@ -1,10 +1,11 @@
-import 'package:flutter/services.dart' show PlatformException;
+import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:anigen/providers/anilist_client.dart';
 import 'package:anigen/providers/anilist_provider.dart';
 import 'package:anigen/services/library_store.dart';
+import 'package:anigen/services/macos_anilist_session.dart';
 
 /// Your entry for one title on AniList.
 class AniListEntry {
@@ -60,7 +61,12 @@ class AniListEntry {
 /// AniList stats, and finishing an episode moves your progress. Favourites
 /// stay on the device either way.
 class AniListAccount extends ChangeNotifier {
-  AniListAccount._();
+  AniListAccount._()
+    : _macSession = Platform.isMacOS ? MacOSAniListSession() : null;
+
+  @visibleForTesting
+  AniListAccount.forMacTest(MacOSAniListSession session)
+    : _macSession = session;
   static final AniListAccount instance = AniListAccount._();
 
   /// The API client registered at https://anilist.co/settings/developer,
@@ -77,11 +83,10 @@ class AniListAccount extends ChangeNotifier {
   static const _expiresKey = 'anilist_token_expires';
   static const _nameKey = 'anilist_name';
 
-  // The data protection keychain needs an Apple team signature; the macOS
-  // release is signed ad hoc, so use the login keychain there
-  final _storage = const FlutterSecureStorage(
-    mOptions: MacOsOptions(usesDataProtectionKeychain: false),
-  );
+  final FlutterSecureStorage? _storage = Platform.isMacOS
+      ? null
+      : const FlutterSecureStorage();
+  final MacOSAniListSession? _macSession;
   final _client = AniListClient.instance;
   final _library = LibraryStore.instance;
 
@@ -120,9 +125,13 @@ class AniListAccount extends ChangeNotifier {
   Future<void> load() async {
     _library.onEpisodeWatched = _onEpisodeWatched;
     try {
-      final token = await _storage.read(key: _tokenKey);
-      final expires = int.tryParse(await _storage.read(key: _expiresKey) ?? '');
+      final storage = _storage;
+      final session = await _macSession?.read();
+      final token = session?.token ?? await storage?.read(key: _tokenKey);
       if (token == null) return;
+      final expires =
+          session?.expires ??
+          int.tryParse(await storage?.read(key: _expiresKey) ?? '');
       expiresAt = expires == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(expires);
@@ -132,7 +141,7 @@ class AniListAccount extends ChangeNotifier {
       }
       _client.accessToken = token;
       try {
-        final cachedName = await _storage.read(key: _nameKey);
+        final cachedName = await storage?.read(key: _nameKey);
         if (_client.accessToken != token) return;
         userName = cachedName;
       } catch (e) {
@@ -170,8 +179,12 @@ class AniListAccount extends ChangeNotifier {
       expiresAt = expiresIn == null
           ? null
           : DateTime.now().add(Duration(seconds: expiresIn));
-      await _save(_tokenKey, token);
-      await _save(_expiresKey, expiresAt?.millisecondsSinceEpoch.toString());
+      await _macSession?.save(token, expiresAt);
+      await _storage?.write(key: _tokenKey, value: token);
+      await _storage?.write(
+        key: _expiresKey,
+        value: expiresAt?.millisecondsSinceEpoch.toString(),
+      );
       _client.accessToken = token;
       _client.clearCache();
       _hasSynced = false;
@@ -187,33 +200,11 @@ class AniListAccount extends ChangeNotifier {
     }
   }
 
-  /// Saves to the keychain. The plugin already replaces an entry it isn't
-  /// allowed to update (like one left by an ad hoc signed release), but an
-  /// entry it can't see still blocks the write as a duplicate, so drop that
-  /// one and retry. Any other failure (a locked keychain, a cancelled prompt)
-  /// is passed on rather than deleting a saved login.
-  Future<void> _save(String key, String? value) async {
-    if (value == null) {
-      await _storage.delete(key: key);
-      return;
-    }
-    try {
-      await _storage.write(key: key, value: value);
-    } on PlatformException catch (e) {
-      const errSecDuplicateItem = -25299;
-      if (defaultTargetPlatform != TargetPlatform.macOS ||
-          e.details != errSecDuplicateItem) {
-        rethrow;
-      }
-      await _storage.delete(key: key);
-      await _storage.write(key: key, value: value);
-    }
-  }
-
   Future<void> signOut() async {
-    await _storage.delete(key: _tokenKey);
-    await _storage.delete(key: _expiresKey);
-    await _storage.delete(key: _nameKey);
+    await _macSession?.clear();
+    await _storage?.delete(key: _tokenKey);
+    await _storage?.delete(key: _expiresKey);
+    await _storage?.delete(key: _nameKey);
     _client.accessToken = null;
     _client.clearCache();
     userName = null;
@@ -243,7 +234,7 @@ class AniListAccount extends ChangeNotifier {
       // the list from syncing
       if (userName != null) {
         try {
-          await _save(_nameKey, userName);
+          await _storage?.write(key: _nameKey, value: userName);
         } catch (e) {
           debugPrint('anilist: couldn\'t save the user name: $e');
         }
