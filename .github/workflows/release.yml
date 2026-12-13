@@ -194,7 +194,7 @@ jobs:
             Copy-Item "$env:WINDIR\System32\$dll" $release
           }
 
-      - name: Build installer
+      - name: Build installer and generate SHA-256 checksum
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -202,6 +202,10 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           & $iscc /DAppVersion=$env:VERSION /O"$PWD\dist" windows\installer\anigen.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "Anigen-v$($env:VERSION)-windows-x64-setup.exe"
+          $hash = (Get-FileHash "dist\$exe" -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText("$PWD\dist\$exe.sha256", "$hash  $exe`n")
+          Get-ChildItem dist
 
       - name: Upload
         uses: actions/upload-artifact@v4
@@ -258,12 +262,16 @@ jobs:
           codesign --verify --deep --strict dmg/Anigen.app
           hdiutil create -volname Anigen -srcfolder dmg -ov -format UDZO \
             "dist/Anigen-v$VERSION-macos.dmg"
+          (cd dist && shasum -a 256 "Anigen-v$VERSION-macos.dmg" > "Anigen-v$VERSION-macos.dmg.sha256")
+          ls -la dist
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
 
   # Android is required: the app's update button installs from the latest
   # release. A desktop build that fails is left out rather than holding it up.
@@ -279,6 +287,7 @@ jobs:
       - name: Download builds
         uses: actions/download-artifact@v4
         with:
+          pattern: '{android,windows,macos}'
           path: dist
           merge-multiple: true
 
@@ -294,8 +303,8 @@ jobs:
           name: Anigen v${{ env.VERSION }}
           body: |
             **Android:** the `arm64-v8a` APK, for 64-bit phones and tablets. Installed copies can update from settings.
-            **Windows:** run the `setup.exe`. SmartScreen may warn that the app isn't recognised: choose *More info → Run anyway*.
-            **macOS:** open the `.dmg` and drag Anigen to Applications. The app isn't notarised, so the first time macOS blocks it: open *System Settings → Privacy & Security* and choose *Open Anyway*.
+            **Windows:** run the `setup.exe` (later updates install from inside the app). SmartScreen may warn that the app isn't recognised: choose *More info → Run anyway*.
+            **macOS:** open the `.dmg` and drag Anigen to Applications (later updates install from inside the app). The app isn't notarised, so the first time macOS blocks it: open *System Settings → Privacy & Security* and choose *Open Anyway*.
           generate_release_notes: true
           make_latest: true
           files: dist/*

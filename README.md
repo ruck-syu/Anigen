@@ -25,7 +25,7 @@
 - **Skip intro**: opening and ending timestamps from [AniSkip](https://api.aniskip.com).
 - **Remote JS scrapers**: executable scraper scripts load from [`anigen-scrapers`](https://github.com/ruck-syu/anigen-scrapers) (or any custom repo set in settings), so site, selector, or stream-extractor changes ship without a new app release.
 - **Large screens**: layouts for tablets and desktop windows.
-- **Updates**: the app tells you when a new release is out. Android installs it from inside the app; on Windows and macOS the notice opens the release page.
+- **Updates**: the app tells you when a new release is out and updates with one click on Android, Windows and macOS (with SHA-256 verification).
 - **No ads, no accounts required, no tracking.**
 
 ---

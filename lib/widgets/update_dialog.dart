@@ -35,7 +35,7 @@ class UpdateNotice {
     if (!navigator.mounted) return;
 
     final found = release;
-    final installs = found.apkUrl != null;
+    final installs = found.canInstall;
     final controller = messenger.showSnackBar(
       SnackBar(
         content: Text('anigen v${found.version} is out'),
@@ -66,8 +66,8 @@ class UpdateNotice {
 Future<void> openReleasePage(AppRelease release) =>
     launchUrl(Uri.parse(release.pageUrl), mode: LaunchMode.externalApplication);
 
-/// Shows what's new. On Android it then downloads and installs the release;
-/// elsewhere it opens the release page.
+/// Shows what's new, then downloads, verifies, and installs the release on
+/// Android, Windows, and macOS (with a fallback link to the release page).
 class UpdateDialog extends StatefulWidget {
   final AppRelease release;
 
@@ -85,7 +85,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
   bool get _downloading => _progress != null;
 
-  bool get _installs => widget.release.apkUrl != null;
+  bool get _installs => widget.release.canInstall;
 
   Future<void> _update() async {
     if (_busy) return;
@@ -109,14 +109,15 @@ class _UpdateDialogState extends State<UpdateDialog> {
         return;
       }
       setState(() => _progress = 0);
-      final apk = await AppUpdate.download(
+      final packageFile = await AppUpdate.download(
         widget.release,
         onProgress: (progress) {
           if (mounted) setState(() => _progress = progress);
         },
       );
       if (!mounted) return;
-      await AppUpdate.install(apk);
+      setState(() => _progress = 1);
+      await AppUpdate.install(packageFile);
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (mounted) {
@@ -136,7 +137,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final release = widget.release;
-    final sizeMb = release.apkSize / (1024 * 1024);
+    final sizeMb = release.downloadSize / (1024 * 1024);
     return PopScope(
       canPop: !_busy,
       child: AlertDialog(
@@ -173,7 +174,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
                   const SizedBox(height: 6),
                   Text(
                     _progress! >= 1
-                        ? 'installing...'
+                        ? (AppUpdate.restartsOnInstall
+                              ? 'installing and restarting...'
+                              : 'installing...')
                         : 'downloading ${(_progress! * 100).round()}%',
                     style: theme.textTheme.labelSmall,
                   ),

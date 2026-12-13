@@ -27,6 +27,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -40,3 +41,10 @@ Name: "{autodesktop}\Anigen"; Filename: "{app}\anigen.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\anigen.exe"; Description: "{cm:LaunchProgram,Anigen}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\anigen.exe"; Flags: nowait skipifnotsilent; Check: ShouldRelaunch
+
+[Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
