@@ -501,9 +501,8 @@ class AppUpdate {
       "'${value.replaceAll("'", "'\\''")}'";
 
   @visibleForTesting
-  static String appleScriptQuote(String value) => value
-      .replaceAll('\\', '\\\\')
-      .replaceAll('"', '\\"');
+  static String appleScriptQuote(String value) =>
+      value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
 
   /// Detached POSIX shell script that waits for the running PID to exit,
   /// copies the new `.app` with `ditto`, atomically swaps it with rollback,
@@ -629,9 +628,7 @@ fi
       ]);
       if (attach.exitCode != 0) {
         final detail = attach.stderr.toString().trim();
-        throw Exception(
-          detail.isEmpty ? 'couldn\'t mount disk image' : detail,
-        );
+        throw Exception(detail.isEmpty ? 'couldn\'t mount disk image' : detail);
       }
       mounted = true;
 
@@ -661,19 +658,15 @@ fi
       final writable = await _isDirectoryWritable(targetDir);
 
       if (writable) {
-        await Process.start(
-          '/bin/sh',
-          [
-            scriptFile.path,
-            '$pid',
-            sourceApp.path,
-            targetApp,
-            mountDir.path,
-            workDir.path,
-            currentUid,
-          ],
-          mode: ProcessStartMode.detached,
-        );
+        await Process.start('/bin/sh', [
+          scriptFile.path,
+          '$pid',
+          sourceApp.path,
+          targetApp,
+          mountDir.path,
+          workDir.path,
+          currentUid,
+        ], mode: ProcessStartMode.detached);
       } else {
         // Non-writable destination (e.g. root-owned /Applications): request
         // elevation via macOS's native Touch ID / password dialog and spawn

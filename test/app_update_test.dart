@@ -50,39 +50,42 @@ void main() {
   };
 
   group('AppUpdate.parseRelease', () {
-    test('selects platform asset and matching sha256 on Android, Windows, macOS', () {
-      final android = AppUpdate.parseRelease(
-        sampleReleaseJson,
-        platform: 'android',
-        androidAbis: ['arm64-v8a'],
-      );
-      expect(android, isNotNull);
-      expect(android!.version, '1.7.0');
-      expect(android.canInstall, isTrue);
-      expect(android.fileName, 'Anigen-v1.7.0-arm64-v8a.apk');
-      expect(android.downloadSize, 25000000);
-      expect(android.sha256Url, endsWith('.apk.sha256'));
+    test(
+      'selects platform asset and matching sha256 on Android, Windows, macOS',
+      () {
+        final android = AppUpdate.parseRelease(
+          sampleReleaseJson,
+          platform: 'android',
+          androidAbis: ['arm64-v8a'],
+        );
+        expect(android, isNotNull);
+        expect(android!.version, '1.7.0');
+        expect(android.canInstall, isTrue);
+        expect(android.fileName, 'Anigen-v1.7.0-arm64-v8a.apk');
+        expect(android.downloadSize, 25000000);
+        expect(android.sha256Url, endsWith('.apk.sha256'));
 
-      final windows = AppUpdate.parseRelease(
-        sampleReleaseJson,
-        platform: 'windows',
-      );
-      expect(windows, isNotNull);
-      expect(windows!.canInstall, isTrue);
-      expect(windows.fileName, 'Anigen-v1.7.0-windows-x64-setup.exe');
-      expect(windows.downloadSize, 32000000);
-      expect(windows.sha256Url, endsWith('.exe.sha256'));
+        final windows = AppUpdate.parseRelease(
+          sampleReleaseJson,
+          platform: 'windows',
+        );
+        expect(windows, isNotNull);
+        expect(windows!.canInstall, isTrue);
+        expect(windows.fileName, 'Anigen-v1.7.0-windows-x64-setup.exe');
+        expect(windows.downloadSize, 32000000);
+        expect(windows.sha256Url, endsWith('.exe.sha256'));
 
-      final macos = AppUpdate.parseRelease(
-        sampleReleaseJson,
-        platform: 'macos',
-      );
-      expect(macos, isNotNull);
-      expect(macos!.canInstall, isTrue);
-      expect(macos.fileName, 'Anigen-v1.7.0-macos.dmg');
-      expect(macos.downloadSize, 45000000);
-      expect(macos.sha256Url, endsWith('.dmg.sha256'));
-    });
+        final macos = AppUpdate.parseRelease(
+          sampleReleaseJson,
+          platform: 'macos',
+        );
+        expect(macos, isNotNull);
+        expect(macos!.canInstall, isTrue);
+        expect(macos.fileName, 'Anigen-v1.7.0-macos.dmg');
+        expect(macos.downloadSize, 45000000);
+        expect(macos.sha256Url, endsWith('.dmg.sha256'));
+      },
+    );
 
     test('still works on older releases without desktop sha256 files', () {
       final legacy = {
@@ -115,43 +118,49 @@ void main() {
       };
       expect(AppUpdate.parseRelease(untrusted, platform: 'macos'), isNull);
       expect(
-        AppUpdate.parseRelease(
-          {...sampleReleaseJson, 'assets': const []},
-          platform: 'windows',
-        ),
+        AppUpdate.parseRelease({
+          ...sampleReleaseJson,
+          'assets': const [],
+        }, platform: 'windows'),
         isNull,
       );
     });
   });
 
   group('macOS updater helpers', () {
-    test('resolves installed bundle paths and redirects DMG/translocated launches', () {
-      expect(
-        AppUpdate.resolveMacOSAppTarget(
-          '/Applications/Anigen.app/Contents/MacOS/anigen',
-        ),
-        '/Applications/Anigen.app',
-      );
-      expect(
-        AppUpdate.resolveMacOSAppTarget(
-          '/Users/alice/Applications/Anigen.app/Contents/MacOS/anigen',
-        ),
-        '/Users/alice/Applications/Anigen.app',
-      );
-      expect(
-        AppUpdate.resolveMacOSAppTarget(
-          '/Volumes/Anigen/Anigen.app/Contents/MacOS/anigen',
-        ),
-        '/Applications/Anigen.app',
-      );
-      expect(
-        AppUpdate.resolveMacOSAppTarget(
-          '/private/var/folders/aa/bb/T/AppTranslocation/123/d/Anigen.app/Contents/MacOS/anigen',
-        ),
-        '/Applications/Anigen.app',
-      );
-      expect(AppUpdate.resolveMacOSAppTarget('/usr/local/bin/anigen'), isNull);
-    });
+    test(
+      'resolves installed bundle paths and redirects DMG/translocated launches',
+      () {
+        expect(
+          AppUpdate.resolveMacOSAppTarget(
+            '/Applications/Anigen.app/Contents/MacOS/anigen',
+          ),
+          '/Applications/Anigen.app',
+        );
+        expect(
+          AppUpdate.resolveMacOSAppTarget(
+            '/Users/alice/Applications/Anigen.app/Contents/MacOS/anigen',
+          ),
+          '/Users/alice/Applications/Anigen.app',
+        );
+        expect(
+          AppUpdate.resolveMacOSAppTarget(
+            '/Volumes/Anigen/Anigen.app/Contents/MacOS/anigen',
+          ),
+          '/Applications/Anigen.app',
+        );
+        expect(
+          AppUpdate.resolveMacOSAppTarget(
+            '/private/var/folders/aa/bb/T/AppTranslocation/123/d/Anigen.app/Contents/MacOS/anigen',
+          ),
+          '/Applications/Anigen.app',
+        );
+        expect(
+          AppUpdate.resolveMacOSAppTarget('/usr/local/bin/anigen'),
+          isNull,
+        );
+      },
+    );
 
     test('quotes shell and AppleScript strings safely', () {
       expect(
@@ -173,17 +182,13 @@ void main() {
           final workDir = Directory('${root.path}/work')..createSync();
           final srcApp = Directory('${root.path}/src/Anigen.app')
             ..createSync(recursive: true);
-          File(
-            '${srcApp.path}/Contents/version.txt',
-          )
+          File('${srcApp.path}/Contents/version.txt')
             ..createSync(recursive: true)
             ..writeAsStringSync('2.0.0');
 
           final targetApp = Directory('${appsDir.path}/Anigen.app')
             ..createSync(recursive: true);
-          File(
-            '${targetApp.path}/Contents/version.txt',
-          )
+          File('${targetApp.path}/Contents/version.txt')
             ..createSync(recursive: true)
             ..writeAsStringSync('1.0.0');
 
@@ -213,10 +218,9 @@ void main() {
           );
           expect(marker.readAsStringSync(), targetApp.path);
           expect(workDir.existsSync(), isFalse);
-          expect(
-            appsDir.listSync().map((e) => e.path).toList(),
-            [targetApp.path],
-          );
+          expect(appsDir.listSync().map((e) => e.path).toList(), [
+            targetApp.path,
+          ]);
         } finally {
           if (root.existsSync()) root.deleteSync(recursive: true);
         }

@@ -1,7 +1,8 @@
 name: Release
 
-# Runs only on pushes to main, which includes merged pull requests. Builds
-# Android, Windows and macOS, then publishes them as one GitHub release.
+# Runs on pushes to main (including merged PRs) or manual dispatch. Runs full
+# format/analyze/test checks first, then builds Android, Windows and macOS,
+# verifies all checksums, and publishes them as one GitHub release.
 on:
   push:
     branches:
@@ -9,6 +10,7 @@ on:
     paths-ignore:
       - '**.md'
       - 'linux/**'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,15 +20,42 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Keep in step with .fvmrc
+  # Keep in step with .fvmrc and build.yml
   FLUTTER_VERSION: '3.44.2'
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Offline tests
+        run: flutter test --exclude-tags live
+
   # Versions are v<major>.<minor>.<patch>: major.minor comes from
   # pubspec.yaml, the patch is one past the newest tag in that series.
   # Bump the minor (or major) in pubspec.yaml to start a new series.
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.pick.outputs.version }}
       code: ${{ steps.pick.outputs.code }}
@@ -69,8 +98,9 @@ jobs:
           echo "Building v$version (versionCode $code)"
 
   android:
-    needs: version
+    needs: [version, check]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
       CODE: ${{ needs.version.outputs.code }}
@@ -94,9 +124,6 @@ jobs:
 
       - name: Get packages
         run: flutter pub get
-
-      - name: Analyze
-        run: flutter analyze --no-fatal-infos
 
       # Optional: sign with a stable key so new builds install over old ones.
       # Secrets: ANDROID_KEYSTORE_BASE64 (base64 of the .jks),
@@ -159,8 +186,9 @@ jobs:
             dist/*.apk.sha256
 
   windows:
-    needs: version
+    needs: [version, check]
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -220,12 +248,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: dist/*
+          path: |
+            dist/*.exe
+            dist/*.exe.sha256
 
   macos:
-    needs: version
+    needs: [version, check]
     # Pinned: Xcode 27's lipo breaks Flutter 3.44's universal-binary check
     runs-on: macos-15
+    timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
       CODE: ${{ needs.version.outputs.code }}
@@ -282,12 +313,12 @@ jobs:
             dist/*.dmg
             dist/*.dmg.sha256
 
-  # Android is required: the app's update button installs from the latest
-  # release. A desktop build that fails is left out rather than holding it up.
+  # All three platforms and the check gate must succeed so we never publish a
+  # partial release missing a desktop installer.
   release:
-    needs: [version, android, windows, macos]
-    if: ${{ !cancelled() && needs.android.result == 'success' }}
+    needs: [version, check, android, windows, macos]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     env:
@@ -300,8 +331,17 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: List builds
-        run: ls -la dist
+      - name: Verify artifacts and SHA-256 checksums
+        run: |
+          cd dist
+          ls -la
+          for asset in \
+            "Anigen-v$VERSION-arm64-v8a.apk" \
+            "Anigen-v$VERSION-windows-x64-setup.exe" \
+            "Anigen-v$VERSION-macos.dmg"; do
+            test -s "$asset"
+            sha256sum -c "$asset.sha256"
+          done
 
       # Tags must stay v<version>: the app reads the version from the tag
       - name: Publish release

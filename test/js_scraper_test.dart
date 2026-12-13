@@ -188,32 +188,34 @@ void main() {
       );
     });
 
-    test('executes search, getEpisodes, and getStreamLink via host bridge', () async {
-      const embedUrl = 'https://embed.example.net/mal/52991/ep/1';
-      final encodedHash = base64.encode(utf8.encode(embedUrl));
-      final blob = _xorEncode(
-        jsonEncode({
-          'src': 'https://cdn.example.net/hls/master.m3u8',
-          'subtitles': [
-            {
-              'src': 'https://cdn.example.net/en.vtt',
-              'label': 'English',
-              'default': true,
-            },
-          ],
-        }),
-        'fixture-key',
-      );
+    test(
+      'executes search, getEpisodes, and getStreamLink via host bridge',
+      () async {
+        const embedUrl = 'https://embed.example.net/mal/52991/ep/1';
+        final encodedHash = base64.encode(utf8.encode(embedUrl));
+        final blob = _xorEncode(
+          jsonEncode({
+            'src': 'https://cdn.example.net/hls/master.m3u8',
+            'subtitles': [
+              {
+                'src': 'https://cdn.example.net/en.vtt',
+                'label': 'English',
+                'default': true,
+              },
+            ],
+          }),
+          'fixture-key',
+        );
 
-      final engine = JsScraperEngine(
-        bundle,
-        httpHandler: (method, url, headers, body) async {
-          if (url.contains('/search?q=')) {
-            return ScraperHttpResponse(
-              status: 200,
-              headers: const {},
-              url: url,
-              body: '''
+        final engine = JsScraperEngine(
+          bundle,
+          httpHandler: (method, url, headers, body) async {
+            if (url.contains('/search?q=')) {
+              return ScraperHttpResponse(
+                status: 200,
+                headers: const {},
+                url: url,
+                body: '''
                 <div class="card">
                   <img data-src="https://img.test/frieren.jpg" />
                   <a class="title" href="/frieren-481" title="Frieren" data-jname="Sousou no Frieren">Frieren</a>
@@ -222,66 +224,67 @@ void main() {
                   <span class="type">TV</span>
                 </div>
               ''',
-            );
-          }
-          if (url.endsWith('/eps/481')) {
-            return ScraperHttpResponse(
-              status: 200,
-              headers: const {},
-              url: url,
-              body: jsonEncode({
-                'html': '''
+              );
+            }
+            if (url.endsWith('/eps/481')) {
+              return ScraperHttpResponse(
+                status: 200,
+                headers: const {},
+                url: url,
+                body: jsonEncode({
+                  'html': '''
                   <a class="ep" data-number="10" data-id="ep-10" href="/watch/frieren-481?ep=10"></a>
                   <a class="ep" data-number="1" data-id="ep-1" href="/watch/frieren-481?ep=1"></a>
                   <a class="ep" data-number="99" data-id="wrong" href="/watch/other-481?ep=99"></a>
                 ''',
-              }),
-            );
-          }
-          if (url.endsWith('/servers/ep-1')) {
-            return ScraperHttpResponse(
-              status: 200,
-              headers: const {},
-              url: url,
-              body: jsonEncode({
-                'html':
-                    '<div class="server" data-type="sub" data-hash="$encodedHash"></div>',
-              }),
-            );
-          }
-          if (url == embedUrl) {
-            return ScraperHttpResponse(
-              status: 200,
-              headers: const {},
-              url: url,
-              body: '<script>window.__P="$blob";</script>',
-            );
-          }
-          fail('Unexpected URL: $url');
-        },
-      );
+                }),
+              );
+            }
+            if (url.endsWith('/servers/ep-1')) {
+              return ScraperHttpResponse(
+                status: 200,
+                headers: const {},
+                url: url,
+                body: jsonEncode({
+                  'html':
+                      '<div class="server" data-type="sub" data-hash="$encodedHash"></div>',
+                }),
+              );
+            }
+            if (url == embedUrl) {
+              return ScraperHttpResponse(
+                status: 200,
+                headers: const {},
+                url: url,
+                body: '<script>window.__P="$blob";</script>',
+              );
+            }
+            fail('Unexpected URL: $url');
+          },
+        );
 
-      final results = await engine.search('Frieren');
-      expect(results.single.title, 'Frieren');
-      expect(results.single.url, 'frieren-481');
-      expect(results.single.episodes, 28);
-      expect(results.single.japaneseTitle, 'Sousou no Frieren');
+        final results = await engine.search('Frieren');
+        expect(results.single.title, 'Frieren');
+        expect(results.single.url, 'frieren-481');
+        expect(results.single.episodes, 28);
+        expect(results.single.japaneseTitle, 'Sousou no Frieren');
 
-      final episodes = await engine.getEpisodes('frieren-481');
-      expect(episodes.map((e) => e.number).toList(), ['1', '10']);
+        final episodes = await engine.getEpisodes('frieren-481');
+        expect(episodes.map((e) => e.number).toList(), ['1', '10']);
 
-      final stream = await engine.getStreamLink(
-        'frieren-481',
-        '1',
-        episodeId: 'ep-1',
-      );
-      expect(stream, isNotNull);
-      expect(stream!['url'], 'https://cdn.example.net/hls/master.m3u8');
-      expect(stream['referer'], 'https://embed.example.net/');
-      expect(stream['origin'], 'https://embed.example.net');
-      expect(stream['malId'], '52991');
-      expect(stream['subtitle'], 'https://cdn.example.net/en.vtt');
-    });
+        final stream = await engine.getStreamLink(
+          'frieren-481',
+          '1',
+          episodeId: 'ep-1',
+        );
+        expect(stream, isNotNull);
+        expect(stream!['url'], 'https://cdn.example.net/hls/master.m3u8');
+        expect(stream['referer'], 'https://embed.example.net/');
+        expect(stream['origin'], 'https://embed.example.net');
+        expect(stream['malId'], '52991');
+        expect(stream['subtitle'], 'https://cdn.example.net/en.vtt');
+      },
+    );
 
     test('propagates JS errors cleanly', () async {
       final engine = JsScraperEngine(
@@ -315,13 +318,15 @@ void main() {
       AnimeProvider.clearCache();
     });
 
-    test('fetches on first launch, caches locally, and upgrades to v2', () async {
-      expect(await ScraperStore.getCached(), isNull);
+    test(
+      'fetches on first launch, caches locally, and upgrades to v2',
+      () async {
+        expect(await ScraperStore.getCached(), isNull);
 
-      var remoteVersion = 1;
-      ScraperStore.fetchOverride = (uri, {headers}) async {
-        if (uri.toString().endsWith('/manifest.json')) {
-          return http.Response('''
+        var remoteVersion = 1;
+        ScraperStore.fetchOverride = (uri, {headers}) async {
+          if (uri.toString().endsWith('/manifest.json')) {
+            return http.Response('''
             {
               "runtimeVersion": 1,
               "version": $remoteVersion,
@@ -338,32 +343,39 @@ void main() {
               ]
             }
           ''', 200);
-        }
-        if (uri.toString().endsWith('/scrapers/mock.js')) {
-          return http.Response('''
+          }
+          if (uri.toString().endsWith('/scrapers/mock.js')) {
+            return http.Response('''
             globalThis.scraper = {
               async search(q) { return [{ title: 'v$remoteVersion ' + q, url: 'show-1' }]; },
               async getEpisodes() { return [{ number: '1', url: 'ep-1' }]; },
               async getStreamLink() { return { url: 'https://cdn.test/v$remoteVersion.m3u8' }; },
             };
           ''', 200);
-        }
-        return http.Response('not found', 404);
-      };
+          }
+          return http.Response('not found', 404);
+        };
 
-      // Cold first launch downloads v1 automatically
-      final first = await ScraperStore.get();
-      expect(first.entry.version, 1);
-      expect(first.entry.host, 'v1.example');
-      expect((await AnimeProvider().search('Frieren')).single.title, 'v1 Frieren');
+        // Cold first launch downloads v1 automatically
+        final first = await ScraperStore.get();
+        expect(first.entry.version, 1);
+        expect(first.entry.host, 'v1.example');
+        expect(
+          (await AnimeProvider().search('Frieren')).single.title,
+          'v1 Frieren',
+        );
 
-      // Remote ships v2
-      remoteVersion = 2;
-      final refreshed = await ScraperStore.refresh(force: true);
-      expect(refreshed.status, ScraperRefreshStatus.updated);
-      expect(refreshed.bundle!.entry.version, 2);
-      expect((await AnimeProvider().search('Frieren')).single.title, 'v2 Frieren');
-    });
+        // Remote ships v2
+        remoteVersion = 2;
+        final refreshed = await ScraperStore.refresh(force: true);
+        expect(refreshed.status, ScraperRefreshStatus.updated);
+        expect(refreshed.bundle!.entry.version, 2);
+        expect(
+          (await AnimeProvider().search('Frieren')).single.title,
+          'v2 Frieren',
+        );
+      },
+    );
 
     test('throws a clear error when offline on first launch', () async {
       ScraperStore.fetchOverride = (uri, {headers}) async =>
@@ -377,8 +389,10 @@ void main() {
       );
     });
 
-    test('setRepoUrl validates before persisting and keeps working repo on failure', () async {
-      const customManifest = '''
+    test(
+      'setRepoUrl validates before persisting and keeps working repo on failure',
+      () async {
+        const customManifest = '''
       {
         "runtimeVersion": 1,
         "version": 1,
@@ -394,7 +408,7 @@ void main() {
         ]
       }
       ''';
-      const customScript = '''
+        const customScript = '''
         globalThis.scraper = {
           async search(q) { return [{ title: 'Alt ' + q, url: 'alt-id' }]; },
           async getEpisodes() { return [{ number: '1', url: 'e1' }]; },
@@ -402,32 +416,36 @@ void main() {
         };
       ''';
 
-      ScraperStore.fetchOverride = (uri, {headers}) async =>
-          http.Response('not found', 404);
+        ScraperStore.fetchOverride = (uri, {headers}) async =>
+            http.Response('not found', 404);
 
-      final failed = await ScraperStore.setRepoUrl('someone/broken-repo');
-      expect(failed.status, ScraperRefreshStatus.failed);
-      expect(await ScraperStore.getRepoUrl(), ScraperStore.defaultManifestUrl);
+        final failed = await ScraperStore.setRepoUrl('someone/broken-repo');
+        expect(failed.status, ScraperRefreshStatus.failed);
+        expect(
+          await ScraperStore.getRepoUrl(),
+          ScraperStore.defaultManifestUrl,
+        );
 
-      ScraperStore.fetchOverride = (uri, {headers}) async {
-        if (uri.toString() ==
-            'https://raw.githubusercontent.com/someone/good-repo/main/manifest.json') {
-          return http.Response(customManifest, 200);
-        }
-        if (uri.toString() ==
-            'https://raw.githubusercontent.com/someone/good-repo/main/alt.js') {
-          return http.Response(customScript, 200);
-        }
-        return http.Response('not found', 404);
-      };
+        ScraperStore.fetchOverride = (uri, {headers}) async {
+          if (uri.toString() ==
+              'https://raw.githubusercontent.com/someone/good-repo/main/manifest.json') {
+            return http.Response(customManifest, 200);
+          }
+          if (uri.toString() ==
+              'https://raw.githubusercontent.com/someone/good-repo/main/alt.js') {
+            return http.Response(customScript, 200);
+          }
+          return http.Response('not found', 404);
+        };
 
-      final switched = await ScraperStore.setRepoUrl('someone/good-repo');
-      expect(switched.status, ScraperRefreshStatus.updated);
-      expect(switched.bundle!.entry.id, 'alt');
-      expect(
-        await ScraperStore.getRepoUrl(),
-        'https://raw.githubusercontent.com/someone/good-repo/main/manifest.json',
-      );
-    });
+        final switched = await ScraperStore.setRepoUrl('someone/good-repo');
+        expect(switched.status, ScraperRefreshStatus.updated);
+        expect(switched.bundle!.entry.id, 'alt');
+        expect(
+          await ScraperStore.getRepoUrl(),
+          'https://raw.githubusercontent.com/someone/good-repo/main/manifest.json',
+        );
+      },
+    );
   });
 }

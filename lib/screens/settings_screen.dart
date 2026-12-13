@@ -146,7 +146,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (result.status == ScraperRefreshStatus.failed) {
       _snack('couldn\'t switch scraper: ${result.error ?? 'unknown error'}');
     } else {
-      _snack('switched to ${result.bundle?.entry.name.toLowerCase() ?? scraperId}');
+      _snack(
+        'switched to ${result.bundle?.entry.name.toLowerCase() ?? scraperId}',
+      );
     }
   }
 
@@ -154,9 +156,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final currentUrl = _scraperRepoUrl ?? ScraperStore.defaultManifestUrl;
     final isDefault = currentUrl == ScraperStore.defaultManifestUrl;
     final controller = TextEditingController(
-      text: isDefault
-          ? ScraperBundle.displayRepoLabel(currentUrl)
-          : currentUrl,
+      text: isDefault ? ScraperBundle.displayRepoLabel(currentUrl) : currentUrl,
     );
 
     final action = await showDialog<({bool reset, String url})>(
@@ -203,9 +203,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: const Text('cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(
-              context,
-            ).pop((reset: false, url: controller.text)),
+            onPressed: () =>
+                Navigator.of(context).pop((reset: false, url: controller.text)),
             child: const Text('save'),
           ),
         ],

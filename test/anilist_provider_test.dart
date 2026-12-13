@@ -3,6 +3,8 @@
 // Run with: flutter test test/anilist_provider_test.dart
 //
 // These hit graphql.anilist.co for real, so they need a network connection.
+@Tags(['live'])
+library;
 
 import 'package:anigen/models/anilist_media.dart';
 import 'package:anigen/providers/anilist_provider.dart';

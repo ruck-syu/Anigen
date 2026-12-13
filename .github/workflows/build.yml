@@ -1,19 +1,33 @@
-name: Build
+name: CI
 
-# Checks that every platform still compiles before a change reaches main.
-# Builds only: nothing is signed, uploaded or released (that's release.yml).
+# Runs format, lint, offline tests, and platform compilation checks on pull
+# requests and feature-branch pushes. Nothing is signed or released here
+# (see release.yml).
 on:
   pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'linux/**'
+  push:
+    branches-ignore:
+      - main
     paths-ignore:
       - '**.md'
       - 'linux/**'
   workflow_dispatch:
+    inputs:
+      run_live_tests:
+        description: 'Also run live API & scraper smoke tests'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -23,6 +37,7 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,16 +52,23 @@ jobs:
       - name: Get packages
         run: flutter pub get
 
+      - name: Check formatting
+        run: dart format --output=none --set-exit-if-changed lib test
+
       - name: Analyze
         run: flutter analyze --no-fatal-infos
 
-      # The AniList provider tests call the live API, so only the offline ones
-      # run here
-      - name: Test
-        run: flutter test test/source_matcher_test.dart test/playback_controller_test.dart test/js_scraper_test.dart test/app_update_test.dart
+      - name: Offline tests
+        run: flutter test --exclude-tags live
+
+      - name: Live smoke tests
+        if: ${{ inputs.run_live_tests == true }}
+        run: flutter test --tags live
 
   android:
+    needs: check
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -73,7 +95,9 @@ jobs:
         run: flutter build apk --debug --target-platform=android-arm64
 
   windows:
+    needs: check
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -103,9 +127,11 @@ jobs:
         run: flutter build windows --release
 
   macos:
+    needs: check
     # Pinned like release.yml: Xcode 27's lipo breaks Flutter 3.44's
     # universal-binary check
     runs-on: macos-15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4

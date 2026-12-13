@@ -99,11 +99,9 @@ class ScraperStore {
     final repo = segs[1];
     final ref = segs[2];
     final path = segs.sublist(3).join('/');
-    return Uri.https(
-      'api.github.com',
-      '/repos/$owner/$repo/contents/$path',
-      {'ref': ref},
-    );
+    return Uri.https('api.github.com', '/repos/$owner/$repo/contents/$path', {
+      'ref': ref,
+    });
   }
 
   /// The configured manifest URL (defaults to [defaultManifestUrl]).
@@ -318,8 +316,7 @@ class ScraperStore {
       final entry = remoteManifest.select(selectedScraperId);
       final switchingRepo =
           current == null || current.manifestUrl != manifestUrl;
-      final switchingScraper =
-          current == null || current.entry.id != entry.id;
+      final switchingScraper = current == null || current.entry.id != entry.id;
       final newerVersion =
           current == null ||
           remoteManifest.version > current.manifest.version ||

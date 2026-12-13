@@ -1,0 +1,4 @@
+tags:
+  live:
+    # Tests that hit external APIs or upstream streaming sites.
+    # Excluded in offline CI via `flutter test --exclude-tags live`.
