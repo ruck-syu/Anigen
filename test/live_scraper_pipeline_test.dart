@@ -8,6 +8,7 @@
 library;
 
 import 'package:anigen/providers/anime_provider.dart';
+import 'package:anigen/providers/scraper_manifest.dart';
 import 'package:anigen/providers/scraper_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -33,7 +34,11 @@ void main() {
       final bundle = await ScraperStore.get();
       expect(bundle.entry.id, 'hianime');
       expect(bundle.entry.host, 'hianime.fm');
-      expect(bundle.entry.version, greaterThanOrEqualTo(2));
+      expect(
+        bundle.entry.version >= ScraperVersion.parse('3.0'),
+        isTrue,
+        reason: 'got version ${bundle.entry.version}',
+      );
 
       // 2. Subsequent refresh reports up to date
       final secondRefresh = await ScraperStore.refresh(force: true);

@@ -1,11 +1,64 @@
 import 'dart:convert';
 
+/// Version identifier for a scraper manifest or individual scraper (`X.Y`, e.g.
+/// `3.1`). Also accepts legacy positive integers (treated as `<n>.0`) so older
+/// custom repositories continue to parse and upgrade cleanly.
+class ScraperVersion implements Comparable<ScraperVersion> {
+  static final _xyPattern = RegExp(r'^(\d+)\.(\d+)$');
+
+  final int major;
+  final int minor;
+  final String label;
+
+  const ScraperVersion._(this.major, this.minor, this.label);
+
+  /// Parses an `"X.Y"` string (e.g. `"3.1"`) or a legacy positive integer.
+  factory ScraperVersion.parse(Object? value) {
+    if (value is String) {
+      final trimmed = value.trim();
+      final match = _xyPattern.firstMatch(trimmed);
+      if (match == null) {
+        throw FormatException('Invalid scraper version "$value", expected X.Y');
+      }
+      final major = int.parse(match.group(1)!);
+      final minor = int.parse(match.group(2)!);
+      return ScraperVersion._(major, minor, '$major.$minor');
+    }
+    if (value is int && value >= 1) {
+      return ScraperVersion._(value, 0, '$value');
+    }
+    throw FormatException('Invalid scraper version "$value", expected X.Y');
+  }
+
+  @override
+  int compareTo(ScraperVersion other) {
+    final majorCmp = major.compareTo(other.major);
+    if (majorCmp != 0) return majorCmp;
+    return minor.compareTo(other.minor);
+  }
+
+  bool operator >(ScraperVersion other) => compareTo(other) > 0;
+  bool operator >=(ScraperVersion other) => compareTo(other) >= 0;
+  bool operator <(ScraperVersion other) => compareTo(other) < 0;
+  bool operator <=(ScraperVersion other) => compareTo(other) <= 0;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScraperVersion && major == other.major && minor == other.minor;
+
+  @override
+  int get hashCode => Object.hash(major, minor);
+
+  @override
+  String toString() => label;
+}
+
 /// Metadata for one executable JS scraper declared in a repo's `manifest.json`.
 class ScraperEntry {
   final String id;
   final String name;
   final String host;
-  final int version;
+  final ScraperVersion version;
 
   /// Relative to the manifest URL (e.g. `scrapers/hianime.js`) or an absolute
   /// HTTP(S) URL.
@@ -30,7 +83,7 @@ class ScraperEntry {
     final id = (json['id'] as String).trim();
     final name = (json['name'] as String).trim();
     final host = (json['host'] as String).trim();
-    final version = json['version'] as int;
+    final version = ScraperVersion.parse(json['version']);
     final script = (json['script'] as String).trim();
     final idPattern = (json['idPattern'] as String?)?.trim();
     final notes = (json['notes'] as String?)?.trim();
@@ -70,7 +123,7 @@ class ScraperManifest {
   static const int supportedRuntimeVersion = 1;
 
   final int runtimeVersion;
-  final int version;
+  final ScraperVersion version;
   final String defaultScraper;
   final List<ScraperEntry> scrapers;
 
@@ -83,7 +136,7 @@ class ScraperManifest {
 
   factory ScraperManifest.fromJson(Map<String, dynamic> json) {
     final runtimeVersion = json['runtimeVersion'] as int;
-    final version = json['version'] as int;
+    final version = ScraperVersion.parse(json['version']);
     final rawScrapers = json['scrapers'] as List;
     final scrapers = [
       for (final item in rawScrapers)

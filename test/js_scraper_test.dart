@@ -18,14 +18,14 @@ String _xorEncode(String plain, String key) {
 const _fixtureManifestJson = '''
 {
   "runtimeVersion": 1,
-  "version": 1,
+  "version": "1.0",
   "defaultScraper": "mock",
   "scrapers": [
     {
       "id": "mock",
       "name": "MockSource",
       "host": "mock.example",
-      "version": 1,
+      "version": "1.0",
       "script": "scrapers/mock.js",
       "idPattern": "-\\\\d+\$"
     }
@@ -112,6 +112,27 @@ globalThis.scraper = {
 ''';
 
 void main() {
+  group('ScraperVersion', () {
+    test(
+      'parses and compares X.Y versions numerically and accepts legacy ints',
+      () {
+        final v31 = ScraperVersion.parse('3.1');
+        final v310 = ScraperVersion.parse('3.10');
+        final v40 = ScraperVersion.parse('4.0');
+        final legacy3 = ScraperVersion.parse(3);
+
+        expect(v31.toString(), '3.1');
+        expect(v310 > v31, isTrue);
+        expect(v40 > v310, isTrue);
+        expect(v31 > legacy3, isTrue);
+        expect(legacy3.toString(), '3');
+        expect(() => ScraperVersion.parse('1.2.3'), throwsFormatException);
+        expect(() => ScraperVersion.parse('abc'), throwsFormatException);
+        expect(() => ScraperVersion.parse(0), throwsFormatException);
+      },
+    );
+  });
+
   group('ScraperBundle URL normalization', () {
     test('normalizes GitHub shorthands, web URLs, and raw URLs', () {
       expect(
@@ -319,24 +340,24 @@ void main() {
     });
 
     test(
-      'fetches on first launch, caches locally, and upgrades to v2',
+      'fetches on first launch, caches locally, and upgrades to v1.2',
       () async {
         expect(await ScraperStore.getCached(), isNull);
 
-        var remoteVersion = 1;
+        var remoteVersion = '1.1';
         ScraperStore.fetchOverride = (uri, {headers}) async {
           if (uri.toString().endsWith('/manifest.json')) {
             return http.Response('''
             {
               "runtimeVersion": 1,
-              "version": $remoteVersion,
+              "version": "$remoteVersion",
               "defaultScraper": "mock",
               "scrapers": [
                 {
                   "id": "mock",
                   "name": "Mock",
                   "host": "v$remoteVersion.example",
-                  "version": $remoteVersion,
+                  "version": "$remoteVersion",
                   "script": "scrapers/mock.js",
                   "idPattern": "-\\\\d+\$"
                 }
@@ -356,23 +377,23 @@ void main() {
           return http.Response('not found', 404);
         };
 
-        // Cold first launch downloads v1 automatically
+        // Cold first launch downloads v1.1 automatically
         final first = await ScraperStore.get();
-        expect(first.entry.version, 1);
-        expect(first.entry.host, 'v1.example');
+        expect(first.entry.version, ScraperVersion.parse('1.1'));
+        expect(first.entry.host, 'v1.1.example');
         expect(
           (await AnimeProvider().search('Frieren')).single.title,
-          'v1 Frieren',
+          'v1.1 Frieren',
         );
 
-        // Remote ships v2
-        remoteVersion = 2;
+        // Remote ships v1.2
+        remoteVersion = '1.2';
         final refreshed = await ScraperStore.refresh(force: true);
         expect(refreshed.status, ScraperRefreshStatus.updated);
-        expect(refreshed.bundle!.entry.version, 2);
+        expect(refreshed.bundle!.entry.version, ScraperVersion.parse('1.2'));
         expect(
           (await AnimeProvider().search('Frieren')).single.title,
-          'v2 Frieren',
+          'v1.2 Frieren',
         );
       },
     );
@@ -395,14 +416,14 @@ void main() {
         const customManifest = '''
       {
         "runtimeVersion": 1,
-        "version": 1,
+        "version": "1.0",
         "defaultScraper": "alt",
         "scrapers": [
           {
             "id": "alt",
             "name": "AltSource",
             "host": "alt.example",
-            "version": 1,
+            "version": "1.0",
             "script": "alt.js"
           }
         ]
