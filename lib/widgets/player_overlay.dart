@@ -86,8 +86,7 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
     );
   }
 
-  _PlayerVideo _videoFor(bool edgeToEdge) {
-    final expanded = _playback.isExpanded;
+  _PlayerVideo _videoFor(bool edgeToEdge, bool expanded) {
     final video = _video;
     if (video != null &&
         video.expanded == expanded &&
@@ -183,7 +182,7 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
                           fit: StackFit.expand,
                           children: [
                             RepaintBoundary(
-                              child: _videoFor(edgeToEdge),
+                              child: _videoFor(edgeToEdge, expanded),
                             ),
                             if (_playback.isLoading || _playback.error != null)
                               _LoadingOrError(compact: !expanded),
@@ -466,7 +465,7 @@ class _PlayerVideoState extends State<_PlayerVideo> {
         ),
         child: Video(
           controller: playback.video,
-          controls: widget.expanded ? _controls : NoVideoControls,
+          controls: _controls,
           subtitleViewConfiguration: _subtitles,
           // media_kit's Windows fullscreen keeps the title bar on a maximized
           // window; the runner's own handles that
@@ -491,7 +490,8 @@ class _PlayerVideoState extends State<_PlayerVideo> {
     }
   }
 
-  static Widget _controls(VideoState state) {
+  Widget _controls(VideoState state) {
+    if (!mounted || !widget.expanded) return const SizedBox.shrink();
     final controls = Stack(
       children: [AdaptiveVideoControls(state), const _SkipButtons()],
     );
