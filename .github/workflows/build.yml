@@ -78,6 +78,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Git for Windows 2.56+ no longer ships unzip, which flutter-action's
+      # setup.sh calls when extracting Flutter on a cache miss
+      - name: Ensure unzip is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+          }
+
       - name: Install Flutter
         uses: subosito/flutter-action@v2
         with:
