@@ -33,6 +33,7 @@ class _HomeScreenState extends State<HomeScreen>
   late final Timer _updateTimer;
   final _playback = PlaybackController.instance;
   final _navigatorKeys = List.generate(3, (_) => GlobalKey<NavigatorState>());
+  final _searchKey = GlobalKey<SearchScreenState>();
   late final AnimationController _sheet;
   int _index = 0;
   bool _wasActive = false;
@@ -46,8 +47,8 @@ class _HomeScreenState extends State<HomeScreen>
       duration: const Duration(milliseconds: 280),
     );
     _playback.addListener(_onPlaybackChanged);
-    // After the intro, once the home feed has had a moment to load
-    _updateTimer = Timer(const Duration(seconds: 6), () {
+    // After the intro (1950ms), once the home feed has had a moment to load
+    _updateTimer = Timer(const Duration(milliseconds: 2600), () {
       if (mounted) UpdateNotice.check(context);
     });
   }
@@ -82,15 +83,24 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  void _selectTab(int index) {
+  void _selectTab(int index, {bool popToRoot = false}) {
     if (_playback.isExpanded) _playback.minimize();
-    if (index == _index) {
+    if (index == _index || popToRoot) {
       // Tapping the current tab goes back to its start
       _navigatorKeys[index].currentState?.popUntil((route) => route.isFirst);
-    } else {
+    }
+    if (index != _index) {
       _scrolling.value = false;
       setState(() => _index = index);
     }
+  }
+
+  void _focusSearch() {
+    _selectTab(1, popToRoot: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _index == 1) _searchKey.currentState?.focusSearch();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _handleBack() {
@@ -117,12 +127,15 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Widget _buildTab(int index, Widget root) {
-    return TickerMode(
-      enabled: index == _index && !_playback.isExpanded,
-      child: Navigator(
-        key: _navigatorKeys[index],
-        onGenerateRoute: (settings) =>
-            MaterialPageRoute(settings: settings, builder: (context) => root),
+    return ExcludeFocus(
+      excluding: index != _index,
+      child: TickerMode(
+        enabled: index == _index && !_playback.isExpanded,
+        child: Navigator(
+          key: _navigatorKeys[index],
+          onGenerateRoute: (settings) =>
+              MaterialPageRoute(settings: settings, builder: (context) => root),
+        ),
       ),
     );
   }
@@ -133,20 +146,41 @@ class _HomeScreenState extends State<HomeScreen>
       index: _index,
       children: [
         _buildTab(0, BrowseScreen(onFeed: (feed) => _feed.value = feed)),
-        _buildTab(1, SearchScreen(feed: _feed)),
+        _buildTab(1, SearchScreen(key: _searchKey, feed: _feed)),
         _buildTab(2, const ProfileScreen()),
       ],
     );
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) _handleBack();
+    final isMac = Theme.of(context).platform == TargetPlatform.macOS;
+    SingleActivator shortcut(LogicalKeyboardKey key) => SingleActivator(
+      key,
+      meta: isMac,
+      control: !isMac,
+      includeRepeats: false,
+    );
+
+    return CallbackShortcuts(
+      bindings: {
+        shortcut(LogicalKeyboardKey.keyK): _focusSearch,
+        shortcut(LogicalKeyboardKey.digit1): () => _selectTab(0),
+        shortcut(LogicalKeyboardKey.digit2): () => _selectTab(1),
+        shortcut(LogicalKeyboardKey.digit3): () => _selectTab(2),
       },
-      child: LayoutBuilder(
-        builder: (context, constraints) => constraints.maxWidth >= mediumWidth
-            ? _buildWide(context, tabs, constraints.maxWidth >= wideWidth)
-            : _buildNarrow(context, tabs),
+      child: FocusScope(
+        autofocus: true,
+        skipTraversal: true,
+        child: PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, result) {
+            if (!didPop) _handleBack();
+          },
+          child: LayoutBuilder(
+            builder: (context, constraints) =>
+                constraints.maxWidth >= mediumWidth
+                ? _buildWide(context, tabs, constraints.maxWidth >= wideWidth)
+                : _buildNarrow(context, tabs),
+          ),
+        ),
       ),
     );
   }

@@ -22,12 +22,13 @@ class SearchScreen extends StatefulWidget {
 /// page then finds the matching stream, like titles opened from home.
 class SearchScreenState extends State<SearchScreen> {
   static const _recentKey = 'recent_titles';
-  static const _maxRecent = 3;
+  static const _maxRecent = 10;
   // Hianime-only results from before search used AniList.
   static const _oldRecentKey = 'recent_anime';
 
   final _provider = AniListProvider();
   final TextEditingController _searchController = TextEditingController();
+  final _searchFocusNode = FocusNode();
   List<AniListMedia> _results = [];
   List<LibraryTitle> _recentAnime = [];
   SearchFilter _filter = const SearchFilter();
@@ -42,24 +43,43 @@ class SearchScreenState extends State<SearchScreen> {
   void initState() {
     super.initState();
     _loadRecentAnime();
-    _searchController.addListener(_onSearchChanged);
   }
 
   @override
   void dispose() {
     _debounce?.cancel();
     _searchController.dispose();
+    _searchFocusNode.dispose();
     _genres.dispose();
     super.dispose();
   }
 
   void setSearchQuery(String query) {
     _searchController.text = query;
-    _search(query: query);
+    if (query.isEmpty && _filter.isEmpty) {
+      _returnToIdle();
+    } else {
+      _search(query: query);
+    }
   }
 
-  void _onSearchChanged() {
-    final query = _searchController.text;
+  void focusSearch() {
+    _searchFocusNode.requestFocus();
+    final length = _searchController.text.length;
+    if (length > 0) {
+      _searchController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: length,
+      );
+    }
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    _onSearchChanged('');
+  }
+
+  void _onSearchChanged(String query) {
     _debounce?.cancel();
     if (query.isEmpty && !_filter.isEmpty) {
       _debounce = Timer(const Duration(milliseconds: 400), _search);
@@ -101,37 +121,43 @@ class SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  Future<void> _saveRecentAnime(LibraryTitle title) async {
-    _recentAnime.removeWhere((t) => t.anilistId == title.anilistId);
-    _recentAnime.insert(0, title);
-    if (_recentAnime.length > _maxRecent) {
-      _recentAnime = _recentAnime.sublist(0, _maxRecent);
-    }
-    setState(() {});
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(
-        _recentKey,
-        _recentAnime.map((t) => jsonEncode(t.toJson())).toList(),
-      );
-    } catch (e) {
-      // Silently fail
-    }
+  void _saveRecentAnime(LibraryTitle title) {
+    setState(() {
+      _recentAnime.removeWhere((t) => t.anilistId == title.anilistId);
+      _recentAnime.insert(0, title);
+      if (_recentAnime.length > _maxRecent) _recentAnime.removeLast();
+    });
+    unawaited(_persistRecentAnime());
   }
 
-  Future<void> _clearRecentAnime() async {
-    setState(() {
-      _recentAnime = [];
-    });
+  void _removeRecentAnime(LibraryTitle title) {
+    setState(() => _recentAnime.remove(title));
+    unawaited(_persistRecentAnime());
+  }
+
+  void _clearRecentAnime() {
+    setState(_recentAnime.clear);
+    unawaited(_persistRecentAnime());
+  }
+
+  Future<void> _persistRecentAnime() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_recentKey);
+      if (_recentAnime.isEmpty) {
+        await prefs.remove(_recentKey);
+      } else {
+        await prefs.setStringList(
+          _recentKey,
+          _recentAnime.map((t) => jsonEncode(t.toJson())).toList(),
+        );
+      }
     } catch (e) {
       // Silently fail
     }
   }
 
   Future<void> _search({String? query, bool refresh = false}) async {
+    _debounce?.cancel();
     final searchQuery = query ?? _searchController.text;
     if (searchQuery.isEmpty && _filter.isEmpty) return;
     final id = ++_searchId;
@@ -243,7 +269,9 @@ class SearchScreenState extends State<SearchScreen> {
                             valueListenable: _searchController,
                             builder: (context, value, _) => TextField(
                               controller: _searchController,
+                              focusNode: _searchFocusNode,
                               textInputAction: TextInputAction.search,
+                              onChanged: _onSearchChanged,
                               onSubmitted: (query) => _search(query: query),
                               decoration: InputDecoration(
                                 hintText: 'Search anime or movies',
@@ -251,7 +279,7 @@ class SearchScreenState extends State<SearchScreen> {
                                 suffixIcon: value.text.isNotEmpty
                                     ? IconButton(
                                         icon: const Icon(Icons.close),
-                                        onPressed: _searchController.clear,
+                                        onPressed: _clearSearch,
                                       )
                                     : null,
                               ),
@@ -348,7 +376,7 @@ class SearchScreenState extends State<SearchScreen> {
                           for (final title in _recentAnime)
                             Padding(
                               padding: const EdgeInsets.only(right: 8),
-                              child: ActionChip(
+                              child: InputChip(
                                 avatar: const Icon(
                                   Icons.history_rounded,
                                   size: 18,
@@ -363,6 +391,9 @@ class SearchScreenState extends State<SearchScreen> {
                                   ),
                                 ),
                                 onPressed: () => _open(title),
+                                onDeleted: () => _removeRecentAnime(title),
+                                deleteButtonTooltipMessage:
+                                    'Remove ${title.title} from recent searches',
                               ),
                             ),
                         ],
