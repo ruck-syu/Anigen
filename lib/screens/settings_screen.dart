@@ -426,6 +426,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 },
                 onChanged: _library.setSeekSeconds,
               ),
+              _ChoiceTile<String>(
+                icon: Icons.record_voice_over_outlined,
+                title: 'default audio',
+                value: _library.preferredAudio,
+                choices: const {'sub': 'Sub', 'dub': 'Dub'},
+                onChanged: _library.setPreferredAudio,
+              ),
             ]),
             ...section('subtitles', [
               _ChoiceTile<String>(

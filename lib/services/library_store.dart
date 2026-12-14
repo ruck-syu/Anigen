@@ -117,6 +117,10 @@ class LibraryStore extends ChangeNotifier {
   static const _seekKey = 'settings_seek_seconds';
   static const _subtitleSizeKey = 'settings_subtitle_size';
   static const _subtitleBoxKey = 'settings_subtitle_box';
+  static const _playbackRateKey = 'settings_playback_rate';
+  static const _subtitlePickedKey = 'settings_subtitle_picked';
+  static const _preferredSubtitleKey = 'settings_preferred_subtitle';
+  static const _preferredAudioKey = 'settings_preferred_audio';
   static const _introKey = 'settings_intro';
   static const episodeAlertsKey = 'settings_episode_alerts';
 
@@ -134,6 +138,7 @@ class LibraryStore extends ChangeNotifier {
 
   SharedPreferences? _prefs;
   final Map<String, HistoryEntry> _history = {};
+  List<HistoryEntry>? _sortedHistory;
   final List<LibraryTitle> _favourites = [];
   // malId -> hianime title picked for it
   final Map<int, LibraryTitle> _sources = {};
@@ -146,6 +151,10 @@ class LibraryStore extends ChangeNotifier {
   int seekSeconds = 10;
   String subtitleSize = 'medium';
   bool subtitleBox = false;
+  double playbackRate = 1.0;
+  bool hasPickedSubtitle = false;
+  String? preferredSubtitle;
+  String preferredAudio = 'sub';
   bool showIntro = true;
   bool episodeAlerts = false;
 
@@ -163,6 +172,7 @@ class LibraryStore extends ChangeNotifier {
     try {
       final history = prefs.getString(_historyKey);
       if (history != null) {
+        _sortedHistory = null;
         for (final e in (jsonDecode(history) as Map<String, dynamic>).entries) {
           _history[e.key] = HistoryEntry.fromJson(e.value);
         }
@@ -200,6 +210,14 @@ class LibraryStore extends ChangeNotifier {
       final size = prefs.getString(_subtitleSizeKey);
       if (subtitleSizes.containsKey(size)) subtitleSize = size!;
       subtitleBox = prefs.getBool(_subtitleBoxKey) ?? false;
+      playbackRate = _clampPlaybackRate(
+        prefs.getDouble(_playbackRateKey) ?? 1.0,
+      );
+      hasPickedSubtitle = prefs.getBool(_subtitlePickedKey) ?? false;
+      preferredSubtitle = prefs.getString(_preferredSubtitleKey);
+      preferredAudio = prefs.getString(_preferredAudioKey) == 'dub'
+          ? 'dub'
+          : 'sub';
       showIntro = prefs.getBool(_introKey) ?? true;
       episodeAlerts = prefs.getBool(episodeAlertsKey) ?? false;
     } catch (e) {
@@ -210,9 +228,9 @@ class LibraryStore extends ChangeNotifier {
 
   /// Most recently watched first.
   List<HistoryEntry> get continueWatching {
-    final entries = _history.values.toList()
-      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    return entries;
+    final entries = _sortedHistory ??= (_history.values.toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)));
+    return entries.toList();
   }
 
   List<LibraryTitle> get favourites => List.unmodifiable(_favourites);
@@ -258,6 +276,7 @@ class LibraryStore extends ChangeNotifier {
       updatedAt: DateTime.now().millisecondsSinceEpoch,
       episodes: {...?previous?.episodes, episode: progress},
     );
+    _sortedHistory = null;
     _saveHistory();
     notifyListeners();
     if (progress.isWatched && !wasWatched) {
@@ -265,8 +284,99 @@ class LibraryStore extends ChangeNotifier {
     }
   }
 
+  /// Manually marks [episode] watched or unwatched.
+  void setEpisodeWatched(
+    LibraryTitle title,
+    String episode, {
+    required bool watched,
+  }) {
+    final animeId = title.animeId;
+    if (animeId == null) return;
+    final previous = _history[animeId];
+    if (watched) {
+      final prevEp = previous?.episodes[episode];
+      final durationMs = (prevEp != null && prevEp.durationMs > 1)
+          ? prevEp.durationMs
+          : 1;
+      final wasWatched = prevEp?.isWatched ?? false;
+      _history[animeId] = HistoryEntry(
+        title: previous == null ? title : title.mergedWith(previous.title),
+        lastEpisode: episode,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        episodes: {
+          ...?previous?.episodes,
+          episode: EpisodeProgress(durationMs, durationMs),
+        },
+      );
+      _sortedHistory = null;
+      _saveHistory();
+      notifyListeners();
+      if (!wasWatched) {
+        onEpisodeWatched?.call(_history[animeId]!.title, episode);
+      }
+      return;
+    }
+
+    if (previous == null || !previous.episodes.containsKey(episode)) return;
+    final updated = Map<String, EpisodeProgress>.of(previous.episodes)
+      ..remove(episode);
+    if (updated.isEmpty) {
+      _history.remove(animeId);
+    } else {
+      final lastEpisode = previous.lastEpisode == episode
+          ? updated.keys.reduce((a, b) {
+              final an = double.tryParse(a);
+              final bn = double.tryParse(b);
+              if (an != null && bn != null) return bn >= an ? b : a;
+              return b;
+            })
+          : previous.lastEpisode;
+      _history[animeId] = HistoryEntry(
+        title: previous.title,
+        lastEpisode: lastEpisode,
+        updatedAt: previous.updatedAt,
+        episodes: updated,
+      );
+    }
+    _sortedHistory = null;
+    _saveHistory();
+    notifyListeners();
+  }
+
+  /// Marks every episode in [episodes] watched in a single save, notifying
+  /// AniList once for the final episode in the list.
+  void markEpisodesWatched(LibraryTitle title, List<String> episodes) {
+    final animeId = title.animeId;
+    if (animeId == null || episodes.isEmpty) return;
+    final previous = _history[animeId];
+    final updated = <String, EpisodeProgress>{...?previous?.episodes};
+    var anyNewlyWatched = false;
+    for (final ep in episodes) {
+      final prevEp = updated[ep];
+      if (prevEp?.isWatched ?? false) continue;
+      final durationMs = (prevEp != null && prevEp.durationMs > 1)
+          ? prevEp.durationMs
+          : 1;
+      updated[ep] = EpisodeProgress(durationMs, durationMs);
+      anyNewlyWatched = true;
+    }
+    if (!anyNewlyWatched) return;
+    final last = episodes.last;
+    _history[animeId] = HistoryEntry(
+      title: previous == null ? title : title.mergedWith(previous.title),
+      lastEpisode: last,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+      episodes: updated,
+    );
+    _sortedHistory = null;
+    _saveHistory();
+    notifyListeners();
+    onEpisodeWatched?.call(_history[animeId]!.title, last);
+  }
+
   void removeFromHistory(String animeId) {
     if (_history.remove(animeId) != null) {
+      _sortedHistory = null;
       _saveHistory();
       notifyListeners();
     }
@@ -275,6 +385,7 @@ class LibraryStore extends ChangeNotifier {
   /// Forgets every show's progress. Favourites stay.
   void clearHistory() {
     _history.clear();
+    _sortedHistory = null;
     _saveHistory();
     notifyListeners();
   }
@@ -368,6 +479,7 @@ class LibraryStore extends ChangeNotifier {
         shows++;
       }
     }
+    if (shows > 0) _sortedHistory = null;
     for (final title in titles) {
       if (_indexOf(title) == -1) {
         _favourites.add(title);
@@ -440,6 +552,34 @@ class LibraryStore extends ChangeNotifier {
   void setSubtitleBox(bool value) {
     subtitleBox = value;
     _prefs?.setBool(_subtitleBoxKey, value);
+    notifyListeners();
+  }
+
+  static double _clampPlaybackRate(double value) =>
+      value.isNaN ? 1.0 : value.clamp(0.5, 2.0);
+
+  void setPlaybackRate(double value) {
+    playbackRate = _clampPlaybackRate(value);
+    _prefs?.setDouble(_playbackRateKey, playbackRate);
+    notifyListeners();
+  }
+
+  void setPreferredSubtitle(String? value) {
+    hasPickedSubtitle = true;
+    preferredSubtitle = value;
+    _prefs?.setBool(_subtitlePickedKey, true);
+    if (value == null) {
+      _prefs?.remove(_preferredSubtitleKey);
+    } else {
+      _prefs?.setString(_preferredSubtitleKey, value);
+    }
+    notifyListeners();
+  }
+
+  void setPreferredAudio(String value) {
+    if (value != 'sub' && value != 'dub') return;
+    preferredAudio = value;
+    _prefs?.setString(_preferredAudioKey, value);
     notifyListeners();
   }
 

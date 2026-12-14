@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpClient, HttpOverrides;
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart' show IOClient;
 import 'package:js_interpreter/js_interpreter.dart';
 import '../models/anime.dart';
 import 'scraper_manifest.dart';
@@ -38,6 +42,14 @@ typedef ScraperHttpHandler =
       String? body,
     );
 
+typedef _HttpRequest = ({
+  String method,
+  String url,
+  Map<String, String> headers,
+  String? body,
+  SendPort replyTo,
+});
+
 /// Executes a remote JavaScript scraper bundle inside an isolated pure-Dart JS
 /// interpreter with a minimal host bridge (`host.*`).
 ///
@@ -45,13 +57,27 @@ typedef ScraperHttpHandler =
 /// with three async functions:
 /// - `search(query)` -> `[{ title, url, thumbnail?, japaneseTitle?, episodes?, type? }]`
 /// - `getEpisodes(animeId)` -> `[{ number, url }]`
-/// - `getStreamLink(animeId, episodeNumber, episodeId)` -> `{ url, referer?, userAgent?, subtitle?, subtitles?, malId? } | null`
+/// - `getStreamLink(animeId, episodeNumber, episodeId, audio?)` -> `{ url, referer?, userAgent?, subtitle?, subtitles?, malId?, availableAudio?, defaultAudio?, skips? } | null`
 class JsScraperEngine {
+  static const _supportsIsolates = bool.fromEnvironment('dart.library.io');
+  static const defaultInvokeTimeout = Duration(seconds: 90);
+  static final _whitespace = RegExp(r'\s+');
+  // Keep idle connections shorter than common 5s server keep-alive timeouts
+  // so pooled requests don't race a server-side close.
+  static final http.Client _httpClient = _supportsIsolates
+      ? IOClient(HttpClient()..idleTimeout = const Duration(seconds: 4))
+      : http.Client();
+
   final ScraperBundle bundle;
   final ScraperHttpHandler _httpHandler;
+  final Duration _invokeTimeout;
 
-  JsScraperEngine(this.bundle, {ScraperHttpHandler? httpHandler})
-    : _httpHandler = httpHandler ?? _defaultHttpHandler;
+  JsScraperEngine(
+    this.bundle, {
+    ScraperHttpHandler? httpHandler,
+    Duration invokeTimeout = defaultInvokeTimeout,
+  }) : _httpHandler = httpHandler ?? _defaultHttpHandler,
+       _invokeTimeout = invokeTimeout;
 
   bool isSupportedId(String animeId) => bundle.entry.isSupportedId(animeId);
 
@@ -140,11 +166,13 @@ class JsScraperEngine {
     String animeId,
     String episodeNumber, {
     String? episodeId,
+    String? audio,
   }) async {
     final decoded = await _invoke('getStreamLink', [
       animeId,
       episodeNumber,
       episodeId,
+      if (audio != null) audio,
     ]);
     if (decoded == null) return null;
     if (decoded is! Map) return null;
@@ -154,7 +182,8 @@ class JsScraperEngine {
       final key = entry.key.toString();
       final value = entry.value;
       if (value == null) continue;
-      if (key == 'subtitles' && value is List) {
+      if (value is List &&
+          const {'subtitles', 'availableAudio', 'skips'}.contains(key)) {
         result[key] = jsonEncode(value);
       } else {
         result[key] = value.toString();
@@ -164,14 +193,147 @@ class JsScraperEngine {
     return result;
   }
 
-  /// Runs one scraper method inside a fresh, isolated [JSInterpreter] so
-  /// concurrent requests never share mutable VM state.
-  Future<dynamic> _invoke(String method, List<dynamic> args) async {
+  /// Runs the interpreter on a worker while HTTP stays in the caller's zone.
+  Future<Object?> _invoke(String method, List<dynamic> args) async {
+    if (!_supportsIsolates) {
+      return _evaluate(bundle.scriptSource, method, args, _httpHandler).timeout(
+        _invokeTimeout,
+        onTimeout: () => throw Exception('Scraper timed out'),
+      );
+    }
+    final messages = ReceivePort();
+    final result = Completer<Object?>();
+    StreamSubscription<dynamic>? subscription;
+    Timer? timer;
+    Isolate? worker;
+    try {
+      subscription = messages.listen(
+        (message) {
+          switch (message) {
+            case _HttpRequest request:
+              if (!result.isCompleted) unawaited(_handleHttpRequest(request));
+            case (value: final value):
+              if (!result.isCompleted) result.complete(value);
+            case (error: final String error):
+              if (!result.isCompleted) result.completeError(Exception(error));
+            case [final String error, _]:
+              if (!result.isCompleted) {
+                result.completeError(Exception(_formatJsError(error)));
+              }
+            default:
+              if (!result.isCompleted) {
+                result.completeError(
+                  Exception('Scraper isolate exited without a result'),
+                );
+              }
+          }
+        },
+        onDone: () {
+          if (!result.isCompleted) {
+            result.completeError(
+              Exception('Scraper isolate exited without a result'),
+            );
+          }
+        },
+      );
+      timer = Timer(_invokeTimeout, () {
+        if (!result.isCompleted) {
+          result.completeError(Exception('Scraper timed out'));
+        }
+      });
+      worker = await Isolate.spawn(
+        _invokeInWorker,
+        (
+          scriptSource: bundle.scriptSource,
+          method: method,
+          args: args,
+          replyTo: messages.sendPort,
+        ),
+        onError: messages.sendPort,
+        onExit: messages.sendPort,
+        debugName: 'scraper:$method',
+      );
+      return await result.future;
+    } on IsolateSpawnException catch (e) {
+      throw Exception(_formatJsError(e));
+    } finally {
+      timer?.cancel();
+      await subscription?.cancel();
+      messages.close();
+      worker?.kill(priority: Isolate.immediate);
+    }
+  }
+
+  Future<void> _handleHttpRequest(_HttpRequest request) async {
+    final (:method, :url, :headers, :body, :replyTo) = request;
+    try {
+      final response = await _httpHandler(method, url, headers, body);
+      replyTo.send(
+        ScraperHttpResponse(
+          status: response.status,
+          body: response.body,
+          headers: Map.of(response.headers),
+          url: response.url,
+        ),
+      );
+    } catch (error, stackTrace) {
+      // Match the interpreter's message bridge, including custom JSErrors.
+      replyTo.send(
+        error is JSError
+            ? error.message
+            : 'Error in onMessage callback for channel "http": $error\n$stackTrace',
+      );
+    }
+  }
+
+  static Future<void> _invokeInWorker(
+    ({String scriptSource, String method, List<dynamic> args, SendPort replyTo})
+    invocation,
+  ) async {
+    final (:scriptSource, :method, :args, :replyTo) = invocation;
+    final Object result;
+    try {
+      final value = await _evaluate(scriptSource, method, args, (
+        method,
+        url,
+        headers,
+        body,
+      ) async {
+        final response = ReceivePort();
+        try {
+          replyTo.send((
+            method: method,
+            url: url,
+            headers: headers,
+            body: body,
+            replyTo: response.sendPort,
+          ));
+          final message = await response.first;
+          if (message is ScraperHttpResponse) return message;
+          throw JSError(message as String);
+        } finally {
+          response.close();
+        }
+      });
+      result = (value: value);
+    } catch (e) {
+      Isolate.exit(replyTo, (error: _formatJsError(e)));
+    }
+    // Transfer the decoded result and stop any remaining JS timers or requests.
+    Isolate.exit(replyTo, result);
+  }
+
+  static Future<Object?> _evaluate(
+    String scriptSource,
+    String method,
+    List<dynamic> args,
+    ScraperHttpHandler httpHandler,
+  ) async {
     final interpreter = JSInterpreter();
     try {
-      _installBridge(interpreter, _httpHandler);
+      _installBridge(interpreter, httpHandler);
       interpreter.eval(_hostPrelude);
-      interpreter.eval(bundle.scriptSource);
+      interpreter.eval(scriptSource);
       interpreter.setGlobal('__anigenMethod', method);
       interpreter.setGlobal('__anigenArgsJson', jsonEncode(args));
 
@@ -191,6 +353,8 @@ class JsScraperEngine {
       if (jsonStr is! String || jsonStr.isEmpty) return null;
       return jsonDecode(jsonStr);
     } catch (e) {
+      // Format while the interpreter is still live in case a JS error has
+      // a getter-backed `message` property.
       throw Exception(_formatJsError(e));
     } finally {
       _disposeInterpreter(interpreter);
@@ -225,6 +389,7 @@ class JsScraperEngine {
     JSInterpreter interpreter,
     ScraperHttpHandler httpHandler,
   ) {
+    final htmlCache = _ScraperHtmlCache();
     interpreter.onMessage('http', (dynamic rawArgs) async {
       final args = rawArgs is List ? rawArgs : [rawArgs];
       final req = args.first as Map;
@@ -248,19 +413,44 @@ class JsScraperEngine {
       final args = rawArgs as List;
       final markup = args[0]?.toString() ?? '';
       final selector = args[1]?.toString() ?? '';
-      final doc = html_parser.parse(markup);
-      return [
-        for (final el in doc.querySelectorAll(selector)) _elementToMap(el),
-      ];
+      return htmlCache.selectAll(markup, selector).map(_elementToMap).toList();
     });
 
     interpreter.onMessage('htmlSelectOne', (dynamic rawArgs) {
       final args = rawArgs as List;
       final markup = args[0]?.toString() ?? '';
       final selector = args[1]?.toString() ?? '';
-      final doc = html_parser.parse(markup);
-      final el = doc.querySelector(selector);
+      final el = htmlCache.selectOne(markup, selector);
       return el == null ? null : _elementToMap(el);
+    });
+
+    interpreter.onMessage('htmlExtract', (dynamic rawArgs) {
+      final args = rawArgs as List;
+      final markup = args[0]?.toString() ?? '';
+      final selector = args[1]?.toString() ?? '';
+      final rawFields = args.length > 2 ? args[2] : null;
+      final rawOptions = args.length > 3 ? args[3] : null;
+      if (rawFields is! Map) return const <Map<String, dynamic>>[];
+      return _htmlExtract(
+        htmlCache.selectAll(markup, selector),
+        rawFields,
+        rawOptions is Map ? rawOptions : null,
+      );
+    });
+
+    interpreter.onMessage('xorBase64Utf8', (dynamic rawArgs) {
+      final args = rawArgs as List;
+      final blob = (args[0]?.toString() ?? '').replaceAll(_whitespace, '');
+      final key = args.length > 1 ? (args[1]?.toString() ?? '') : '';
+      final bytes = base64.decode(base64.normalize(blob));
+      final keyBytes = utf8.encode(key);
+      if (keyBytes.isNotEmpty) {
+        final keyLen = keyBytes.length;
+        for (var i = 0; i < bytes.length; i++) {
+          bytes[i] ^= keyBytes[i % keyLen];
+        }
+      }
+      return utf8.decode(bytes);
     });
 
     interpreter.onMessage('base64Decode', (dynamic rawArgs) {
@@ -345,6 +535,104 @@ class JsScraperEngine {
     },
   };
 
+  static List<Map<String, dynamic>> _htmlExtract(
+    List<dom.Element> items,
+    Map rawFields,
+    Map? options,
+  ) {
+    final fields = <String, _ExtractField>{};
+    for (final entry in rawFields.entries) {
+      final spec = entry.value;
+      if (spec is Map) {
+        fields[entry.key.toString()] = _ExtractField.fromMap(spec);
+      }
+    }
+
+    final requireNonEmpty = <String>[
+      if (options?['requireNonEmpty'] is List)
+        for (final f in options!['requireNonEmpty'] as List)
+          if (f != null) f.toString(),
+    ];
+    String? filterField;
+    String? filterValue;
+    if (options?['filterContains'] is Map) {
+      final fc = options!['filterContains'] as Map;
+      filterField = fc['field']?.toString();
+      filterValue = fc['value']?.toString();
+    }
+    final sortField = options?['sortNumeric']?.toString();
+    final omit = <String>{
+      if (options?['omit'] is List)
+        for (final f in options!['omit'] as List)
+          if (f != null) f.toString(),
+    };
+
+    final rows = <Map<String, dynamic>>[];
+    final sortKeys = sortField != null && sortField.isNotEmpty
+        ? <double?>[]
+        : null;
+    var needsSort = false;
+    double? prevNumeric;
+
+    for (final item in items) {
+      final singleCache = <String, dom.Element?>{};
+      final row = <String, dynamic>{};
+      for (final entry in fields.entries) {
+        row[entry.key] = entry.value.extract(item, singleCache);
+      }
+      var keep = true;
+      for (final req in requireNonEmpty) {
+        final v = row[req];
+        if (v == null || (v is String && v.isEmpty)) {
+          keep = false;
+          break;
+        }
+      }
+      if (!keep) continue;
+      if (filterField != null && filterValue != null) {
+        final v = row[filterField]?.toString() ?? '';
+        if (!v.contains(filterValue)) continue;
+      }
+      if (sortKeys != null) {
+        final raw = row[sortField];
+        final parsed = raw is num
+            ? raw.toDouble()
+            : raw != null
+            ? double.tryParse(raw.toString())
+            : null;
+        final valid = parsed != null && !parsed.isNaN ? parsed : null;
+        if (valid != null) {
+          if (prevNumeric != null && valid < prevNumeric) {
+            needsSort = true;
+          }
+          prevNumeric = valid;
+        }
+        sortKeys.add(valid);
+      }
+      for (final key in omit) {
+        row.remove(key);
+      }
+      rows.add(row);
+    }
+
+    if (needsSort && sortKeys != null) {
+      final indexed = [
+        for (var i = 0; i < rows.length; i++) (i, sortKeys[i], rows[i]),
+      ];
+      indexed.sort((a, b) {
+        final x = a.$2;
+        final y = b.$2;
+        if (x != null && y != null) {
+          final cmp = x.compareTo(y);
+          if (cmp != 0) return cmp;
+        }
+        return a.$1.compareTo(b.$1);
+      });
+      return [for (final entry in indexed) entry.$3];
+    }
+    return rows;
+  }
+
   static Future<ScraperHttpResponse> _defaultHttpHandler(
     String method,
     String url,
@@ -352,16 +640,22 @@ class JsScraperEngine {
     String? body,
   ) async {
     final uri = Uri.parse(url);
-    final http.Response response;
-    if (method == 'POST') {
-      response = await http
-          .post(uri, headers: headers, body: body)
-          .timeout(const Duration(seconds: 15));
-    } else {
-      response = await http
-          .get(uri, headers: headers)
-          .timeout(const Duration(seconds: 15));
-    }
+    // The default app zone shares connections (note: wrapping main in a custom
+    // zone such as runZonedGuarded will opt out of pooling to stay safe with
+    // http.runWithClient zone overrides).
+    final pooled =
+        Zone.current == Zone.root &&
+        (!_supportsIsolates || HttpOverrides.current == null);
+    final client = pooled ? _httpClient : http.Client();
+    final request = Future.sync(
+      () => method == 'POST'
+          ? client.post(uri, headers: headers, body: body)
+          : client.get(uri, headers: headers),
+    );
+    final response =
+        await (pooled ? request : request.whenComplete(client.close)).timeout(
+          const Duration(seconds: 15),
+        );
     return ScraperHttpResponse(
       status: response.statusCode,
       body: response.body,
@@ -392,6 +686,18 @@ const host = {
   },
   htmlSelectOne(markup, selector) {
     return sendMessage('htmlSelectOne', String(markup || ''), String(selector));
+  },
+  htmlExtract(markup, selector, fields, options) {
+    return sendMessage(
+      'htmlExtract',
+      String(markup || ''),
+      String(selector),
+      fields || {},
+      options || null,
+    );
+  },
+  xorBase64Utf8(blob, key) {
+    return sendMessage('xorBase64Utf8', String(blob || ''), String(key || ''));
   },
   base64Decode(value) {
     return sendMessage('base64Decode', String(value || ''));
@@ -429,4 +735,123 @@ const host = {
 };
 globalThis.host = host;
 ''';
+}
+
+class _ScraperHtmlCache {
+  static const _maxEntries = 8;
+  // Head content and tables can parse differently with HTML's implicit body
+  // or quirks mode. Keep the runtime v1 document parser for these inputs.
+  static final _documentMarkup = RegExp(
+    r'<(?:html|body|!doctype)|</?(?:html|head|body|frameset|base|basefont|bgsound|command|link|meta|title|noframes|noscript|style|script|template|table)\b',
+    caseSensitive: false,
+  );
+  static final _documentSelector = RegExp(
+    r'[:*\\]|\b(?:html|head|body)\b',
+    caseSensitive: false,
+  );
+
+  final _nodes = <String, dom.Node>{};
+
+  dom.Node _node(String markup, String selector) {
+    // Selectors such as `body > a`, `*`, and `:root` can depend on implicit
+    // document elements even if the source itself is a fragment.
+    final needsDocument = _documentSelector.hasMatch(selector);
+    final cached = _nodes[markup];
+    if (cached != null && (!needsDocument || cached is dom.Document)) {
+      return cached;
+    }
+    if (cached == null && _nodes.length == _maxEntries) {
+      _nodes.remove(_nodes.keys.first);
+    }
+    return _nodes[markup] = needsDocument || _documentMarkup.hasMatch(markup)
+        ? html_parser.parse(markup)
+        : html_parser.parseFragment(markup);
+  }
+
+  List<dom.Element> selectAll(String markup, String selector) =>
+      switch (_node(markup, selector)) {
+        dom.Document document => document.querySelectorAll(selector),
+        dom.DocumentFragment fragment => fragment.querySelectorAll(selector),
+        _ => throw StateError('Expected a parsed HTML document or fragment'),
+      };
+
+  dom.Element? selectOne(String markup, String selector) =>
+      switch (_node(markup, selector)) {
+        dom.Document document => document.querySelector(selector),
+        dom.DocumentFragment fragment => fragment.querySelector(selector),
+        _ => throw StateError('Expected a parsed HTML document or fragment'),
+      };
+}
+
+class _ExtractField {
+  final String? selector;
+  final bool all;
+  final String? attr;
+  final List<String>? firstAttr;
+  final bool text;
+  final bool html;
+  final bool trim;
+
+  const _ExtractField({
+    this.selector,
+    this.all = false,
+    this.attr,
+    this.firstAttr,
+    this.text = false,
+    this.html = false,
+    this.trim = false,
+  });
+
+  factory _ExtractField.fromMap(Map spec) {
+    final rawSelector = spec['selector']?.toString();
+    final rawAttr = spec['attr']?.toString();
+    final rawFirstAttr = spec['firstAttr'];
+    return _ExtractField(
+      selector: rawSelector != null && rawSelector.isNotEmpty
+          ? rawSelector
+          : null,
+      all: spec['all'] == true,
+      attr: rawAttr != null && rawAttr.isNotEmpty ? rawAttr : null,
+      firstAttr: rawFirstAttr is List
+          ? [for (final a in rawFirstAttr) ?a?.toString()]
+          : null,
+      text: spec['text'] == true,
+      html: spec['html'] == true,
+      trim: spec['trim'] == true,
+    );
+  }
+
+  Object? extract(dom.Element root, Map<String, dom.Element?> singleCache) {
+    if (all) {
+      final elements = selector == null
+          ? [root]
+          : root.querySelectorAll(selector!);
+      return [for (final el in elements) _read(el)];
+    }
+    final target = selector == null
+        ? root
+        : singleCache.containsKey(selector!)
+        ? singleCache[selector!]
+        : singleCache[selector!] = root.querySelector(selector!);
+    return target == null ? null : _read(target);
+  }
+
+  String? _read(dom.Element el) {
+    if (attr != null) {
+      final value = el.attributes[attr!];
+      return value == null ? null : (trim ? value.trim() : value);
+    }
+    if (firstAttr != null) {
+      for (final name in firstAttr!) {
+        final raw = el.attributes[name];
+        if (raw == null) continue;
+        final value = trim ? raw.trim() : raw;
+        if (value.isNotEmpty) return value;
+      }
+      return null;
+    }
+    if (html) return el.innerHtml;
+    final value = el.text;
+    return trim ? value.trim() : value;
+  }
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -61,7 +62,11 @@ class DiskCache {
   final int maxBytes;
 
   Future<Directory?>? _opened;
-  Future<void> _queue = Future.value();
+  Future<void> _exclusive = Future.value();
+  final _keyQueues = <String, Future<void>>{};
+  int _activeWrites = 0;
+  Completer<void>? _writesIdle;
+  int _exclusiveWaiters = 0;
   int? _bytes;
   int _generation = 0;
 
@@ -81,11 +86,83 @@ class DiskCache {
     }
   }();
 
-  /// Runs writes, clears and evictions one at a time.
-  Future<T> _serial<T>(Future<T> Function() op) {
-    final next = _queue.then((_) => op());
-    _queue = next.then((_) {}, onError: (_) {});
+  /// Runs exclusive operations (clear, size scan, eviction) after all active
+  /// writes finish, blocking new writes until complete.
+  Future<T> _runExclusive<T>(Future<T> Function() op) {
+    final prev = _exclusive;
+    final completer = Completer<void>();
+    _exclusive = completer.future;
+    _exclusiveWaiters++;
+    return () async {
+      try {
+        await prev;
+        while (_activeWrites > 0) {
+          await (_writesIdle ??= Completer<void>()).future;
+        }
+        return await op();
+      } finally {
+        _exclusiveWaiters--;
+        completer.complete();
+      }
+    }();
+  }
+
+  /// Runs per-key mutations sequentially while allowing distinct keys to write
+  /// concurrently.
+  Future<T> _serialKey<T>(String name, Future<T> Function() op) {
+    final prev = _keyQueues[name] ?? Future<void>.value();
+    final next = prev.then((_) => op());
+    final done = next.then((_) {}, onError: (_) {});
+    _keyQueues[name] = done;
+    done.whenComplete(() {
+      if (identical(_keyQueues[name], done)) _keyQueues.remove(name);
+    });
     return next;
+  }
+
+  Future<void> _enterWrite() async {
+    while (_exclusiveWaiters > 0) {
+      await _exclusive;
+    }
+    _activeWrites++;
+  }
+
+  void _exitWrite() {
+    _activeWrites--;
+    if (_activeWrites == 0) {
+      final idle = _writesIdle;
+      _writesIdle = null;
+      idle?.complete();
+    }
+  }
+
+  /// Fast 64-bit word-wise checksum for detecting torn or zeroed writes
+  /// without paying cryptographic hash costs on the UI isolate.
+  static int _checksum(Uint8List bytes) {
+    var h1 = 0x811c9dc5;
+    var h2 = 0x01000193;
+    final len = bytes.length;
+    final wordCount = (bytes.offsetInBytes & 3) == 0 ? len >> 2 : 0;
+    if (wordCount > 0) {
+      final words = Uint32List.view(
+        bytes.buffer,
+        bytes.offsetInBytes,
+        wordCount,
+      );
+      for (var i = 0; i < wordCount; i++) {
+        final w = words[i];
+        h1 = ((h1 ^ w) * 0x01000193) & 0xffffffff;
+        h2 = (((h2 + w) & 0xffffffff) * 0x9e3779b1) & 0xffffffff;
+      }
+    }
+    for (var i = wordCount << 2; i < len; i++) {
+      final b = bytes[i];
+      h1 = ((h1 ^ b) * 0x01000193) & 0xffffffff;
+      h2 = (((h2 + b) & 0xffffffff) * 0x9e3779b1) & 0xffffffff;
+    }
+    h1 = ((h1 ^ len) * 0x85ebca6b) & 0xffffffff;
+    h2 = ((h2 ^ len) * 0xc2b2ae35) & 0xffffffff;
+    return (h1 << 32) | h2;
   }
 
   static String _name(String key) =>
@@ -103,9 +180,13 @@ class DiskCache {
     final meta = _meta(dir, name);
     final data = _data(dir, name);
     try {
-      if (!await meta.exists()) return null;
-      final json =
-          jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
+      final String metadata;
+      try {
+        metadata = await meta.readAsString();
+      } on PathNotFoundException {
+        return null;
+      }
+      final json = jsonDecode(metadata) as Map<String, dynamic>;
       final keepUntil = DateTime.fromMillisecondsSinceEpoch(
         json['keep'] as int,
       );
@@ -116,7 +197,13 @@ class DiskCache {
         return null;
       }
       final bytes = await data.readAsBytes();
-      if (bytes.length != json['size']) {
+      final sum = json['sum'];
+      final hash = json['hash'] as String?;
+      if (bytes.length != json['size'] ||
+          (sum is int && _checksum(bytes) != sum) ||
+          (sum == null &&
+              hash != null &&
+              md5.convert(bytes).toString() != hash)) {
         await _remove(dir, name);
         return null;
       }
@@ -147,53 +234,82 @@ class DiskCache {
     String? etag,
     String? lastModified,
     int? generation,
-  }) {
-    return _serial(() async {
-      if (generation != null && generation != _generation) return false;
-      // One entry may not crowd out the rest
-      if (bytes.length > maxBytes ~/ 4) return false;
-      final dir = await _dir();
-      if (dir == null) return false;
-      final name = _name(key);
-      final data = _data(dir, name);
-      final meta = _meta(dir, name);
+  }) async {
+    // One entry may not crowd out the rest
+    if (bytes.length > maxBytes ~/ 4) return false;
+    final name = _name(key);
+    final dir = await _serialKey(name, () async {
+      await _enterWrite();
       try {
+        if (generation != null && generation != _generation) return null;
+        final dir = await _dir();
+        if (dir == null) return null;
+        final data = _data(dir, name);
+        final meta = _meta(dir, name);
         final dataTmp = File('${data.path}.tmp');
-        await dataTmp.writeAsBytes(bytes, flush: true);
-        await dataTmp.rename(data.path);
         final metaTmp = File('${meta.path}.tmp');
-        await metaTmp.writeAsString(
-          jsonEncode({
-            'v': 1,
-            'key': key,
-            'size': bytes.length,
-            'fresh': freshUntil.millisecondsSinceEpoch,
-            'keep': keepUntil.millisecondsSinceEpoch,
-            'etag': ?etag,
-            'lastModified': ?lastModified,
-          }),
-          flush: true,
-        );
-        await metaTmp.rename(meta.path);
-      } catch (e) {
-        await _remove(dir, name);
-        return false;
+        late final Uint8List metaBytes;
+        try {
+          metaBytes = utf8.encode(
+            jsonEncode({
+              'v': 1,
+              'key': key,
+              'size': bytes.length,
+              'sum': _checksum(bytes),
+              'fresh': freshUntil.millisecondsSinceEpoch,
+              'keep': keepUntil.millisecondsSinceEpoch,
+              'etag': ?etag,
+              'lastModified': ?lastModified,
+            }),
+          );
+          await Future.wait([
+            dataTmp.writeAsBytes(bytes),
+            metaTmp.writeAsBytes(metaBytes),
+          ]);
+          await dataTmp.rename(data.path);
+          await metaTmp.rename(meta.path);
+        } catch (e) {
+          for (final tmp in [dataTmp, metaTmp]) {
+            try {
+              if (await tmp.exists()) await tmp.delete();
+            } catch (_) {}
+          }
+          await _remove(dir, name);
+          return null;
+        }
+        if (_bytes != null) _bytes = _bytes! + bytes.length + metaBytes.length;
+        return dir;
+      } finally {
+        _exitWrite();
       }
-      _bytes = (_bytes ?? await _scan(dir)) + bytes.length;
-      if (_bytes! > maxBytes) await _evict(dir);
-      return true;
     });
+    if (dir == null) return false;
+    if (_bytes == null || _bytes! > maxBytes) {
+      await _runExclusive(() async {
+        _bytes ??= await _scan(dir);
+        if (_bytes! > maxBytes) await _evict(dir);
+      });
+    }
+    return true;
   }
 
-  Future<void> remove(String key) => _serial(() async {
-    final dir = await _dir();
-    if (dir != null) await _remove(dir, _name(key));
-  });
+  Future<void> remove(String key) {
+    final name = _name(key);
+    return _serialKey(name, () async {
+      await _enterWrite();
+      try {
+        final dir = await _dir();
+        if (dir != null) await _remove(dir, name);
+      } finally {
+        _exitWrite();
+      }
+    });
+  }
 
   /// Deletes every entry. Loads already running won't write back.
   Future<void> clear() {
     _generation++;
-    return _serial(() async {
+    return _runExclusive(() async {
       final dir = await _dir();
       if (dir == null) return;
       try {
@@ -210,7 +326,7 @@ class DiskCache {
   Future<int> sizeBytes() async {
     final dir = await _dir();
     if (dir == null) return 0;
-    return _serial(() async => _bytes = await _scan(dir));
+    return _runExclusive(() async => _bytes = await _scan(dir));
   }
 
   Future<int> _scan(Directory dir) async {
@@ -237,6 +353,10 @@ class DiskCache {
     try {
       await for (final entity in dir.list(followLinks: false)) {
         if (entity is! File) continue;
+        if (entity.path.endsWith('.tmp')) {
+          await entity.delete().catchError((_) => entity);
+          continue;
+        }
         final stat = await entity.stat();
         total += stat.size;
         if (entity.path.endsWith('.data')) {

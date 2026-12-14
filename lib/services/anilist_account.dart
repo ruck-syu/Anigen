@@ -62,11 +62,15 @@ class AniListEntry {
 /// stay on the device either way.
 class AniListAccount extends ChangeNotifier {
   AniListAccount._()
-    : _macSession = Platform.isMacOS ? MacOSAniListSession() : null;
+    : _macSession = Platform.isMacOS ? MacOSAniListSession() : null,
+      _client = AniListClient.instance;
 
   @visibleForTesting
-  AniListAccount.forMacTest(MacOSAniListSession session)
-    : _macSession = session;
+  AniListAccount.forMacTest(
+    MacOSAniListSession session, {
+    AniListClient? client,
+  }) : _macSession = session,
+       _client = client ?? AniListClient.instance;
   static final AniListAccount instance = AniListAccount._();
 
   /// The API client registered at https://anilist.co/settings/developer,
@@ -87,7 +91,7 @@ class AniListAccount extends ChangeNotifier {
       ? null
       : const FlutterSecureStorage();
   final MacOSAniListSession? _macSession;
-  final _client = AniListClient.instance;
+  final AniListClient _client;
   final _library = LibraryStore.instance;
 
   String? userName;
@@ -104,6 +108,7 @@ class AniListAccount extends ChangeNotifier {
 
   /// mediaId -> your entry, from the last sync.
   final Map<int, AniListEntry> _entries = {};
+  List<AniListEntry>? _sortedEntries;
 
   bool get isConfigured => clientId.isNotEmpty;
   bool get isSignedIn => _client.accessToken != null;
@@ -214,6 +219,7 @@ class AniListAccount extends ChangeNotifier {
     error = null;
     _hasSynced = false;
     _entries.clear();
+    _sortedEntries = null;
     notifyListeners();
   }
 
@@ -252,6 +258,7 @@ class AniListAccount extends ChangeNotifier {
               as List? ??
           const [];
       _entries.clear();
+      _sortedEntries = null;
       for (final list in lists) {
         for (final raw in (list as Map<String, dynamic>)['entries'] as List) {
           final entry = _parseEntry(raw as Map<String, dynamic>);
@@ -319,9 +326,11 @@ class AniListAccount extends ChangeNotifier {
   }
 
   /// Your AniList titles, most recently updated first.
-  List<AniListEntry> get entries =>
-      _entries.values.toList()
-        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  List<AniListEntry> get entries {
+    final entries = _sortedEntries ??= (_entries.values.toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)));
+    return entries.toList();
+  }
 
   void _onEpisodeWatched(LibraryTitle title, String episode) {
     if (!isSignedIn) return;
@@ -366,7 +375,7 @@ class AniListAccount extends ChangeNotifier {
       );
     }
     // Only _entries holds your list; cached catalogue data never includes it
-    _entries.remove(id);
+    if (_entries.remove(id) != null) _sortedEntries = null;
     notifyListeners();
   }
 
@@ -406,6 +415,7 @@ class AniListAccount extends ChangeNotifier {
     final entry = raw == null ? null : _parseEntry(raw, fallback: title);
     if (entry == null) return;
     _entries[entry.title.anilistId!] = entry;
+    _sortedEntries = null;
     notifyListeners();
   }
 
@@ -473,6 +483,7 @@ class AniListAccount extends ChangeNotifier {
     _client.accessToken = null;
     _hasSynced = false;
     _entries.clear();
+    _sortedEntries = null;
     notifyListeners();
   }
 

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:anigen/models/anilist_media.dart';
 import 'package:anigen/providers/anilist_provider.dart';
 import 'package:anigen/screens/genre_anime_screen.dart';
+import 'package:anigen/screens/schedule_screen.dart';
 import 'package:anigen/services/library_store.dart';
 import 'package:anigen/widgets/hero_artwork.dart';
 import 'package:anigen/widgets/title_cards.dart';
@@ -119,6 +120,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
         8 +
         MediaQuery.textScalerOf(context).scale(13) * 2.7;
     final featured = _featured;
+    final toolbarInset = MediaQuery.paddingOf(context).top + kToolbarHeight;
     final nothingLoaded =
         !_isLoading &&
         _error != null &&
@@ -134,7 +136,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
           else
             RefreshIndicator(
               onRefresh: () => _loadData(refresh: true),
-              edgeOffset: MediaQuery.paddingOf(context).top + kToolbarHeight,
+              edgeOffset: toolbarInset,
               // Only the parts that show library state listen to it: playback
               // saves progress every few seconds, which used to rebuild every
               // row on the page (and re-run every poster's layout) mid-scroll.
@@ -148,28 +150,34 @@ class _BrowseScreenState extends State<BrowseScreen> {
                       child: RepaintBoundary(
                         child: _HeroCarousel(items: featured, wide: wide),
                       ),
-                    )
-                  else if (_isLoading)
+                    ),
+                  SliverToBoxAdapter(
+                    child: ListenableBuilder(
+                      listenable: LibraryStore.instance,
+                      builder: (context, _) {
+                        final entries = LibraryStore.instance.continueWatching;
+                        final needsTopInset =
+                            phone &&
+                            featured.isEmpty &&
+                            (!_isLoading || entries.isNotEmpty);
+                        return Padding(
+                          padding: EdgeInsets.only(
+                            top: needsTopInset ? toolbarInset : 0,
+                          ),
+                          child: _continueWatchingRow(entries, padding, width),
+                        );
+                      },
+                    ),
+                  ),
+                  if (_isLoading && featured.isEmpty)
                     SliverToBoxAdapter(
                       child: _LoadingFeed(
                         padding: padding,
                         posterWidth: posterWidth,
                       ),
-                    )
-                  else if (phone)
-                    SliverToBoxAdapter(
-                      child: SizedBox(
-                        height:
-                            MediaQuery.paddingOf(context).top + kToolbarHeight,
-                      ),
                     ),
                   SliverList.list(
                     children: [
-                      ListenableBuilder(
-                        listenable: LibraryStore.instance,
-                        builder: (context, _) =>
-                            _continueWatchingRow(padding, width),
-                      ),
                       if (_top.isNotEmpty)
                         CardRow(
                           title: 'Top 10 anime',
@@ -191,6 +199,15 @@ class _BrowseScreenState extends State<BrowseScreen> {
                         padding,
                         posterWidth,
                         posterRowHeight,
+                        trailing: TextButton.icon(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (context) => const ScheduleScreen(),
+                            ),
+                          ),
+                          icon: const Icon(Icons.calendar_today_outlined),
+                          label: const Text('Schedule'),
+                        ),
                       ),
                       _mediaRow(
                         'New this season',
@@ -304,7 +321,11 @@ class _BrowseScreenState extends State<BrowseScreen> {
     );
   }
 
-  Widget _continueWatchingRow(double padding, double width) {
+  Widget _continueWatchingRow(
+    List<HistoryEntry> entries,
+    double padding,
+    double width,
+  ) {
     final columns = width >= wideWidth ? 4 : 3;
     final cardWidth = width < mediumWidth
         ? 194.0
@@ -313,7 +334,6 @@ class _BrowseScreenState extends State<BrowseScreen> {
             340.0,
           );
     final library = LibraryStore.instance;
-    final entries = library.continueWatching;
     return CardRow(
       title: 'Continue watching',
       padding: padding,
@@ -340,12 +360,14 @@ class _BrowseScreenState extends State<BrowseScreen> {
     List<AniListMedia> items,
     double padding,
     double posterWidth,
-    double height,
-  ) {
+    double height, {
+    Widget? trailing,
+  }) {
     return CardRow(
       title: title,
       padding: padding,
       height: height,
+      trailing: trailing,
       itemCount: items.length.clamp(0, 20),
       itemBuilder: (context, i) => PosterCard(
         title: items[i].title,

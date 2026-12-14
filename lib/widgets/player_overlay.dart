@@ -1,7 +1,9 @@
+import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
 import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart' show AudioTrack, VideoTrack;
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:anigen/models/anime.dart';
 import 'package:anigen/screens/title_screen.dart';
@@ -11,6 +13,9 @@ import 'package:anigen/widgets/title_cards.dart';
 import 'package:anigen/widgets/player_swipe.dart';
 
 const double miniPlayerHeight = 64;
+
+bool get _isDesktop =>
+    Platform.isMacOS || Platform.isWindows || Platform.isLinux;
 
 /// The app-wide player. [sheet] is 0 when docked as a mini player and 1 when
 /// it fills the screen; the video moves smoothly between the two.
@@ -39,10 +44,18 @@ class PlayerOverlay extends StatefulWidget {
 
 class _PlayerOverlayState extends State<PlayerOverlay> {
   final _playback = PlaybackController.instance;
-  final _videoKey = GlobalKey();
+  final _videoKey = GlobalKey<_PlayerVideoState>();
+  final _playerFocus = FocusNode(debugLabel: 'Player shortcuts');
   _PlayerVideo? _video;
   double _dragExtent = 1;
   bool _panelOpen = true;
+  bool _shortcutsActive = false;
+
+  @override
+  void dispose() {
+    _playerFocus.dispose();
+    super.dispose();
+  }
 
   void _togglePanel() => setState(() => _panelOpen = !_panelOpen);
 
@@ -138,7 +151,7 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
     final miniOpacity = (1 - t * 4).clamp(0.0, 1.0);
     final detailsOpacity = ((t - 0.5) * 2).clamp(0.0, 1.0);
 
-    return Stack(
+    final overlay = Stack(
       children: [
         // Dim the page behind while dragging
         if (t > 0)
@@ -264,6 +277,24 @@ class _PlayerOverlayState extends State<PlayerOverlay> {
         ),
       ],
     );
+    if (!_isDesktop) return overlay;
+    if (expanded && !_shortcutsActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _shortcutsActive) _playerFocus.requestFocus();
+      });
+    }
+    _shortcutsActive = expanded;
+    return Focus(
+      focusNode: _playerFocus,
+      autofocus: expanded,
+      canRequestFocus: expanded,
+      onKeyEvent: expanded
+          ? (_, event) =>
+                _videoKey.currentState?._handleKeyEvent(event) ??
+                KeyEventResult.ignored
+          : null,
+      child: overlay,
+    );
   }
 }
 
@@ -286,6 +317,8 @@ class _PlayerVideo extends StatefulWidget {
 
 class _PlayerVideoState extends State<_PlayerVideo> {
   final _library = LibraryStore.instance;
+  final _videoKey = GlobalKey<VideoState>();
+  double _volumeBeforeMute = 100;
   (String, bool)? _subtitleSettings;
   late SubtitleViewConfiguration _subtitleConfiguration;
 
@@ -318,6 +351,94 @@ class _PlayerVideoState extends State<_PlayerVideo> {
     listenable: _library,
     builder: (context, _) => _buildVideo(context),
   );
+
+  KeyEventResult _handleKeyEvent(
+    KeyEvent event, {
+    BuildContext? fullscreenContext,
+  }) {
+    final keyboard = HardwareKeyboard.instance;
+    final focused = FocusManager.instance.primaryFocus?.context;
+    if ((event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+        keyboard.isControlPressed ||
+        keyboard.isMetaPressed ||
+        keyboard.isAltPressed ||
+        focused?.widget is EditableText ||
+        focused?.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return KeyEventResult.ignored;
+    }
+
+    final playback = PlaybackController.instance;
+    final player = playback.player;
+    final state = player.state;
+    final pressed = event is KeyDownEvent;
+    void seekBy(int seconds) {
+      final ms = (state.position.inMilliseconds + seconds * 1000).clamp(
+        0,
+        state.duration.inMilliseconds,
+      );
+      player.seek(Duration(milliseconds: ms));
+    }
+
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.space:
+      case LogicalKeyboardKey.keyK:
+      case LogicalKeyboardKey.mediaPlayPause:
+        if (pressed) player.playOrPause();
+      case LogicalKeyboardKey.mediaPlay:
+        if (pressed) player.play();
+      case LogicalKeyboardKey.mediaPause:
+        if (pressed) player.pause();
+      case LogicalKeyboardKey.arrowLeft:
+        seekBy(-_library.seekSeconds);
+      case LogicalKeyboardKey.arrowRight:
+        seekBy(_library.seekSeconds);
+      case LogicalKeyboardKey.keyJ:
+        seekBy(-10);
+      case LogicalKeyboardKey.keyL:
+        seekBy(10);
+      case LogicalKeyboardKey.arrowUp:
+        player.setVolume((state.volume + 5).clamp(0.0, 100.0));
+      case LogicalKeyboardKey.arrowDown:
+        player.setVolume((state.volume - 5).clamp(0.0, 100.0));
+      case LogicalKeyboardKey.keyM:
+        if (pressed) {
+          if (state.volume > 0) {
+            _volumeBeforeMute = state.volume.clamp(0.0, 100.0);
+            player.setVolume(0);
+          } else {
+            player.setVolume(_volumeBeforeMute);
+          }
+        }
+      case LogicalKeyboardKey.keyF:
+        if (pressed) {
+          if (fullscreenContext != null) {
+            toggleFullscreen(fullscreenContext);
+          } else {
+            _videoKey.currentState?.toggleFullscreen();
+          }
+        }
+      case LogicalKeyboardKey.escape:
+        if (pressed) {
+          if (fullscreenContext != null) {
+            exitFullscreen(fullscreenContext);
+          } else {
+            playback.minimize();
+          }
+        }
+      case LogicalKeyboardKey.keyN:
+      case LogicalKeyboardKey.mediaTrackNext:
+        if (pressed) playback.playNext();
+      case LogicalKeyboardKey.keyP:
+      case LogicalKeyboardKey.mediaTrackPrevious:
+        if (pressed) playback.playPrevious();
+      case LogicalKeyboardKey.keyS:
+        final skip = playback.skipAt(state.position);
+        if (pressed && skip != null) player.seek(skip.end);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
 
   Widget _buildVideo(BuildContext context) {
     final playback = PlaybackController.instance;
@@ -354,7 +475,41 @@ class _PlayerVideoState extends State<_PlayerVideo> {
         onPressed: () => showSpeedSheet(context),
       ),
     ];
-    final fullscreenTopBar = [
+
+    Widget trackButton({required bool quality, bool desktop = false}) =>
+        ListenableBuilder(
+          listenable: playback,
+          builder: (context, _) {
+            final available = quality
+                ? playback.videoTracks.length > 1
+                : _hasAudioChoices(playback);
+            if (!available) return const SizedBox.shrink();
+            final label = quality ? 'Quality' : 'Audio';
+            final icon = Icon(
+              quality
+                  ? Icons.high_quality_outlined
+                  : Icons.record_voice_over_outlined,
+              semanticLabel: label,
+            );
+            void showPicker() =>
+                quality ? showQualitySheet(context) : showAudioSheet(context);
+            return Tooltip(
+              message: label,
+              excludeFromSemantics: true,
+              child: desktop
+                  ? MaterialDesktopCustomButton(
+                      icon: icon,
+                      onPressed: showPicker,
+                    )
+                  : MaterialCustomButton(icon: icon, onPressed: showPicker),
+            );
+          },
+        );
+    final mobileTrackButtons = [
+      trackButton(quality: true),
+      trackButton(quality: false),
+    ];
+    List<Widget> fullscreenTopBar({required bool desktop}) => [
       Expanded(
         child: ListenableBuilder(
           listenable: playback,
@@ -370,6 +525,7 @@ class _PlayerVideoState extends State<_PlayerVideo> {
         ),
       ),
       ...actions,
+      if (!desktop) ...mobileTrackButtons,
     ];
     final primary = [
       const Spacer(flex: 2),
@@ -438,10 +594,13 @@ class _PlayerVideoState extends State<_PlayerVideo> {
           icon: const Icon(Icons.subtitles_outlined),
           onPressed: () => showSubtitleSheet(context),
         ),
+      trackButton(quality: true, desktop: true),
+      trackButton(quality: false, desktop: true),
       const MaterialDesktopFullscreenButton(),
     ];
     final desktopTheme = MaterialDesktopVideoControlsThemeData(
       playAndPauseOnTap: Platform.isMacOS || Platform.isWindows,
+      keyboardShortcuts: const {},
       seekBarPositionColor: Theme.of(context).colorScheme.primary,
       seekBarThumbColor: Theme.of(context).colorScheme.primary,
       topButtonBar: [
@@ -454,16 +613,22 @@ class _PlayerVideoState extends State<_PlayerVideo> {
     return MaterialVideoControlsTheme(
       normal: controlsTheme([
         minimize,
-        if (widget.edgeToEdge) ...[const Spacer(), ...actions],
+        const Spacer(),
+        if (widget.edgeToEdge) ...actions,
+        ...mobileTrackButtons,
       ], edgeSafe: widget.edgeToEdge),
-      fullscreen: controlsTheme(fullscreenTopBar, edgeSafe: true),
+      fullscreen: controlsTheme(
+        fullscreenTopBar(desktop: false),
+        edgeSafe: true,
+      ),
       child: MaterialDesktopVideoControlsTheme(
         normal: desktopTheme,
         fullscreen: desktopTheme.copyWith(
-          topButtonBar: fullscreenTopBar,
+          topButtonBar: fullscreenTopBar(desktop: true),
           bottomButtonBar: desktopBottomBar(fullscreen: true),
         ),
         child: Video(
+          key: _videoKey,
           controller: playback.video,
           controls: _controls,
           subtitleViewConfiguration: _subtitles,
@@ -498,13 +663,20 @@ class _PlayerVideoState extends State<_PlayerVideo> {
     return Builder(
       builder: (context) {
         if (!isFullscreen(context)) return controls;
-        return PlayerSwipe(
+        final fullscreenControls = PlayerSwipe(
           onSettle: (expand, velocity) async {
             if (expand != false) return;
             await exitFullscreen(context);
             PlaybackController.instance.minimize();
           },
           child: controls,
+        );
+        if (!_isDesktop) return fullscreenControls;
+        return Focus(
+          autofocus: true,
+          onKeyEvent: (_, event) =>
+              _handleKeyEvent(event, fullscreenContext: context),
+          child: fullscreenControls,
         );
       },
     );
@@ -839,6 +1011,18 @@ class _Details extends StatelessWidget {
                       label: '${playback.rate}x',
                       onTap: () => showSpeedSheet(context),
                     ),
+                    if (playback.videoTracks.length > 1)
+                      _Pill(
+                        icon: Icons.high_quality_outlined,
+                        label: 'Quality',
+                        onTap: () => showQualitySheet(context),
+                      ),
+                    if (_hasAudioChoices(playback))
+                      _Pill(
+                        icon: Icons.record_voice_over_outlined,
+                        label: 'Audio',
+                        onTap: () => showAudioSheet(context),
+                      ),
                     _Pill(
                       icon: library.autoplay
                           ? Icons.toggle_on
@@ -998,6 +1182,114 @@ class _Pill extends StatelessWidget {
     );
   }
 }
+
+bool _hasAudioChoices(PlaybackController playback) =>
+    playback.availableAudio.length > 1 || playback.audioTracks.length > 1;
+
+void showQualitySheet(BuildContext context) {
+  _showTrackSheet(context, (context, playback) {
+    final active = playback.player.state.track.video;
+    return [
+      const ListTile(title: Text('Quality')),
+      for (final track in [VideoTrack.auto(), ...playback.videoTracks])
+        _trackChoice(
+          context,
+          track.id == 'auto' ? 'Auto' : '${track.h}p',
+          selected: active == track,
+          onSelected: () => unawaited(
+            playback.setVideoTrack(track).catchError((Object e) {
+              debugPrint('could not change video track: $e');
+            }),
+          ),
+        ),
+    ];
+  });
+}
+
+void showAudioSheet(BuildContext context) {
+  _showTrackSheet(context, (context, playback) {
+    final choices = playback.availableAudio;
+    final tracks = playback.audioTracks;
+    final active = playback.player.state.track.audio;
+    return [
+      const ListTile(title: Text('Audio')),
+      if (choices.length > 1)
+        for (final choice in choices)
+          _trackChoice(
+            context,
+            choice == 'dub' ? 'Dub' : 'Sub',
+            selected: choice == playback.audio,
+            onSelected: () => unawaited(
+              playback.setAudioPreference(choice).catchError((Object e) {
+                debugPrint('could not change audio preference: $e');
+              }),
+            ),
+          ),
+      if (choices.length > 1 && tracks.length > 1) ...[
+        const Divider(),
+        const ListTile(title: Text('Audio tracks')),
+      ],
+      if (tracks.length > 1)
+        for (final track in tracks)
+          _trackChoice(
+            context,
+            _audioTrackLabel(track),
+            selected: active == track,
+            onSelected: () => unawaited(
+              playback.setAudioTrack(track).catchError((Object e) {
+                debugPrint('could not change audio track: $e');
+              }),
+            ),
+          ),
+    ];
+  });
+}
+
+String _audioTrackLabel(AudioTrack track) {
+  final title = track.title?.trim();
+  if (title != null && title.isNotEmpty) return title;
+  final language = track.language?.trim();
+  return switch (language?.toLowerCase().split(RegExp('[-_]')).first) {
+    'ja' || 'jpn' => 'Japanese',
+    'en' || 'eng' => 'English',
+    'de' || 'deu' || 'ger' => 'German',
+    null || '' || 'und' => 'Track ${track.id}',
+    _ => language!,
+  };
+}
+
+void _showTrackSheet(
+  BuildContext context,
+  List<Widget> Function(BuildContext, PlaybackController) choices,
+) {
+  final playback = PlaybackController.instance;
+  showModalBottomSheet<void>(
+    context: context,
+    useRootNavigator: true,
+    builder: (context) => SafeArea(
+      child: ListenableBuilder(
+        listenable: playback,
+        builder: (context, _) =>
+            ListView(shrinkWrap: true, children: choices(context, playback)),
+      ),
+    ),
+  );
+}
+
+Widget _trackChoice(
+  BuildContext context,
+  String label, {
+  required bool selected,
+  required VoidCallback onSelected,
+}) => ListTile(
+  title: Text(label),
+  selected: selected,
+  trailing: selected ? const Icon(Icons.check) : null,
+  onTap: () {
+    Navigator.pop(context);
+    onSelected();
+  },
+);
 
 void showSpeedSheet(BuildContext context) {
   final playback = PlaybackController.instance;

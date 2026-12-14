@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:anigen/widgets/cached_artwork.dart';
 import 'package:anigen/models/anime.dart';
 import 'package:anigen/providers/anilist_client.dart';
+import 'package:anigen/providers/anilist_provider.dart';
+import 'package:anigen/screens/browse_screen.dart';
 import 'package:anigen/screens/home_screen.dart';
+import 'package:anigen/screens/schedule_screen.dart';
+import 'package:anigen/screens/search_screen.dart';
 import 'package:anigen/screens/title_screen.dart';
 import 'package:anigen/services/library_store.dart';
 import 'package:anigen/theme.dart';
@@ -13,12 +18,15 @@ import 'package:anigen/widgets/hero_artwork.dart';
 import 'package:anigen/widgets/player_swipe.dart';
 import 'package:anigen/widgets/title_cards.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  Completer<void>? homeFeedGate;
+
   setUpAll(() {
     SharedPreferences.setMockInitialValues({});
     const row = {
@@ -40,9 +48,24 @@ void main() {
     http.runWithClient(
       () => AniListClient.instance,
       () => MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        if ((body['query'] as String).contains('query AiringSchedule')) {
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'p1': {
+                  'pageInfo': {'hasNextPage': false},
+                  'airingSchedules': [],
+                },
+              },
+            }),
+            200,
+          );
+        }
+        await homeFeedGate?.future;
         return http.Response(
           jsonEncode({
-            'data': {'top': row, 'season': row, 'popular': row},
+            'data': {'top': row, 'season': row, 'popular': row, 'airing': row},
           }),
           200,
         );
@@ -192,6 +215,275 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Play'), findsOneWidget);
     expect(find.text('Continue watching'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('continue watching is reachable on the first loading frame', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 680);
+    tester.view.padding = const FakeViewPadding(top: 28);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
+    final library = LibraryStore.instance;
+    const title = LibraryTitle(title: 'Cold start show', animeId: 'cold-start');
+    library.updateProgress(
+      title,
+      '3',
+      const Duration(minutes: 4),
+      const Duration(minutes: 20),
+    );
+    addTearDown(() => library.removeFromHistory(title.animeId!));
+    AniListClient.instance.clearCache();
+    final gate = homeFeedGate = Completer<void>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+      homeFeedGate = null;
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(theme: appTheme(), home: const BrowseScreen()),
+    );
+    final skeleton = find.bySemanticsLabel('Loading shows');
+    final resume = find.byType(ContinueCard);
+    expect(skeleton, findsOneWidget);
+    expect(resume.hitTestable(), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Continue watching')).dy,
+      greaterThanOrEqualTo(28 + kToolbarHeight),
+    );
+    expect(
+      tester.getBottomLeft(resume).dy,
+      lessThanOrEqualTo(tester.getTopLeft(skeleton).dy),
+    );
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(skeleton, findsNothing);
+    expect(find.text('Continue watching'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Schedule'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Schedule'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ScheduleScreen), findsOneWidget);
+    expect(
+      tester
+          .widget<SegmentedButton<bool>>(find.byType(SegmentedButton<bool>))
+          .selected,
+      {false},
+    );
+  });
+
+  testWidgets(
+    'recent searches keep ten titles and persist individual deletes',
+    (tester) async {
+      final recents = [
+        for (var id = 1; id <= 12; id++)
+          jsonEncode(LibraryTitle(title: 'Show $id', anilistId: id).toJson()),
+      ];
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('recent_titles', recents);
+      addTearDown(() => prefs.remove('recent_titles'));
+      final feed = ValueNotifier<AniListHomeFeed?>(null);
+      addTearDown(feed.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appTheme(),
+          home: SearchScreen(feed: feed),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(InputChip), findsNWidgets(10));
+      expect(find.text('Show 10'), findsOneWidget);
+      expect(find.text('Show 11'), findsNothing);
+      await tester.tap(find.byTooltip('Remove Show 2 from recent searches'));
+      await tester.pumpAndSettle();
+      expect(find.text('Show 2'), findsNothing);
+      expect(find.text('Show 1'), findsOneWidget);
+      expect(find.byType(InputChip), findsNWidgets(9));
+      expect(prefs.getStringList('recent_titles'), [
+        recents.first,
+        ...recents.skip(2).take(8),
+      ]);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final (platform, modifier, label) in [
+    (TargetPlatform.windows, LogicalKeyboardKey.controlLeft, 'Ctrl'),
+    (TargetPlatform.macOS, LogicalKeyboardKey.metaLeft, '⌘'),
+  ]) {
+    testWidgets('${label}K focuses Search and ${label}1–3 switch tabs', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 800);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appTheme().copyWith(platform: platform),
+          home: const HomeScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final search = find.byType(TextField);
+      expect(search, findsNothing);
+
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(modifier);
+        await tester.pumpAndSettle();
+      }
+
+      await press(LogicalKeyboardKey.keyK);
+      final input = tester.widget<TextField>(search);
+      expect(input.focusNode!.hasPrimaryFocus, isTrue);
+      await tester.enterText(search, 'A');
+      await press(LogicalKeyboardKey.keyK);
+      expect(
+        input.controller!.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 1),
+      );
+      await press(LogicalKeyboardKey.digit3);
+      expect(find.text('History'), findsOneWidget);
+      expect(input.focusNode!.hasFocus, isFalse);
+      await press(LogicalKeyboardKey.digit2);
+      expect(search, findsOneWidget);
+      await press(LogicalKeyboardKey.digit1);
+      expect(find.byType(BrowseScreen), findsOneWidget);
+      expect(search, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('airing schedule groups local days and filters followed titles', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 680);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const favourite = LibraryTitle(title: 'Followed show', anilistId: 101);
+    final library = LibraryStore.instance;
+    library.toggleFavourite(favourite);
+    addTearDown(() => library.toggleFavourite(favourite));
+
+    final batches = <int>[];
+    final client = AniListClient.forTesting(
+      MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final variables = body['variables'] as Map<String, dynamic>;
+        final firstPage = variables['p1'] as int;
+        batches.add(firstPage);
+        if (batches.length == 1) return http.Response('{}', 503);
+        final start = DateTime.fromMillisecondsSinceEpoch(
+          ((variables['from'] as int) + 1) * 1000,
+        );
+        final tomorrow = DateTime(
+          start.year,
+          start.month,
+          start.day + 1,
+          19,
+          30,
+        );
+        Map<String, Object> episode(
+          int id,
+          String title,
+          DateTime time, {
+          bool adult = false,
+          List<String> genres = const [],
+        }) => {
+          'airingAt': time.millisecondsSinceEpoch ~/ 1000,
+          'episode': 4,
+          'media': {
+            'id': id,
+            'title': {'english': title},
+            'isAdult': adult,
+            'genres': genres,
+          },
+        };
+
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'p1': {
+                'pageInfo': {'hasNextPage': true},
+                'airingSchedules': [
+                  episode(101, 'Followed show', start),
+                  episode(102, 'Other show', start),
+                  episode(103, 'Adult show', start, adult: true),
+                  episode(104, 'Hidden genre', start, genres: ['Ecchi']),
+                  episode(
+                    105,
+                    'Another hidden genre',
+                    start,
+                    genres: ['Hentai'],
+                  ),
+                ],
+              },
+              'p2': {
+                'pageInfo': {'hasNextPage': false},
+                'airingSchedules': [episode(106, 'Tomorrow show', tomorrow)],
+              },
+              'p3': {
+                'pageInfo': {'hasNextPage': false},
+                'airingSchedules': [],
+              },
+              'p4': {
+                'pageInfo': {'hasNextPage': false},
+                'airingSchedules': [],
+              },
+            },
+          }),
+          200,
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(),
+        home: ScheduleScreen(client: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Couldn’t load the airing schedule'), findsOneWidget);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Tab), findsNWidgets(7));
+    expect(find.text('Followed show'), findsOneWidget);
+    expect(find.text('Aired'), findsOneWidget);
+    expect(find.text('Other show'), findsNothing);
+
+    await tester.tap(find.text('Tomorrow'));
+    await tester.pumpAndSettle();
+    expect(find.text('No episodes airing this day'), findsOneWidget);
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tomorrow show'), findsOneWidget);
+    expect(find.text('Episode 4 · 7:30 PM'), findsOneWidget);
+    expect(find.text('Aired'), findsNothing);
+    await tester.tap(find.text('Today'));
+    await tester.pumpAndSettle();
+    expect(find.text('Other show'), findsOneWidget);
+    expect(find.text('Adult show'), findsNothing);
+    expect(find.text('Hidden genre'), findsNothing);
+    expect(find.text('Another hidden genre'), findsNothing);
+    expect(batches, [1, 1]);
+
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, 350),
+    );
+    await tester.pumpAndSettle();
+    expect(batches, [1, 1, 1]);
     await tester.pumpWidget(const SizedBox());
   });
 

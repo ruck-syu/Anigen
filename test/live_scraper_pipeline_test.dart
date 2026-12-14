@@ -35,7 +35,7 @@ void main() {
       expect(bundle.entry.id, 'hianime');
       expect(bundle.entry.host, 'hianime.fm');
       expect(
-        bundle.entry.version >= ScraperVersion.parse('3.0'),
+        bundle.entry.version >= ScraperVersion.parse('4.0'),
         isTrue,
         reason: 'got version ${bundle.entry.version}',
       );

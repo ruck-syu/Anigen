@@ -118,6 +118,38 @@ void main() {
       expect(entry?.isFresh(DateTime.now()), isTrue);
     });
 
+    test(
+      'missing metadata is a miss and missing data drops the metadata',
+      () async {
+        final cache = disk();
+        final until = DateTime.now().add(const Duration(hours: 1));
+        await cache.write(
+          'first',
+          _bytes(10),
+          freshUntil: until,
+          keepUntil: until,
+        );
+        var files = root.listSync(recursive: true).whereType<File>().toList();
+        final orphan = files.singleWhere((file) => file.path.endsWith('.data'));
+        files.singleWhere((file) => file.path.endsWith('.meta')).deleteSync();
+        expect(await cache.read('first'), isNull);
+        expect(orphan.existsSync(), isTrue);
+        orphan.deleteSync();
+
+        await cache.write(
+          'second',
+          _bytes(10),
+          freshUntil: until,
+          keepUntil: until,
+        );
+        files = root.listSync(recursive: true).whereType<File>().toList();
+        files.singleWhere((file) => file.path.endsWith('.data')).deleteSync();
+        final meta = files.singleWhere((file) => file.path.endsWith('.meta'));
+        expect(await cache.read('second'), isNull);
+        expect(meta.existsSync(), isFalse);
+      },
+    );
+
     test('corrupt or truncated entries are dropped as misses', () async {
       final cache = disk(name: 'a');
       final until = DateTime.now().add(const Duration(hours: 1));
@@ -161,7 +193,7 @@ void main() {
       for (final key in ['a', 'b', 'c']) {
         await cache.write(
           key,
-          _bytes(900),
+          _bytes(950),
           freshUntil: until,
           keepUntil: until,
         );
@@ -169,7 +201,7 @@ void main() {
       now = now.add(const Duration(hours: 1));
       expect(await cache.read('a'), isNotNull); // a is now the most recent
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      await cache.write('d', _bytes(900), freshUntil: until, keepUntil: until);
+      await cache.write('d', _bytes(950), freshUntil: until, keepUntil: until);
 
       expect(await cache.sizeBytes(), lessThanOrEqualTo(4000));
       expect(await cache.read('b'), isNull);
@@ -223,6 +255,91 @@ void main() {
       expect(await cache.read('k'), isNull);
       expect(await cache.sizeBytes(), 0);
     });
+
+    test('drops same-size corrupted data whose hash does not match', () async {
+      final cache = disk(name: 'corrupt_hash');
+      final until = DateTime.now().add(const Duration(hours: 1));
+      await cache.write(
+        'k',
+        _bytes(10, 7),
+        freshUntil: until,
+        keepUntil: until,
+      );
+      final data = root
+          .listSync(recursive: true)
+          .whereType<File>()
+          .firstWhere((f) => f.path.endsWith('.data'));
+      // Zero-fill with identical length (e.g. filesystem writeback power loss)
+      data.writeAsBytesSync(_bytes(10, 0));
+      expect(await cache.read('k'), isNull);
+    });
+
+    test('cleans up orphaned .tmp files when rename fails', () async {
+      final dir = Directory('${root.path}/failed_write');
+      final cache = DiskCache(directory: () async => dir, maxBytes: 1 << 20);
+      final until = DateTime.now().add(const Duration(hours: 1));
+      // Write once so we know the hashed filename, then replace `.meta` with
+      // a non-empty directory so renaming `meta.tmp` -> `meta` fails.
+      await cache.write('k', _bytes(10), freshUntil: until, keepUntil: until);
+      final metaFile = dir.listSync().whereType<File>().firstWhere(
+        (f) => f.path.endsWith('.meta'),
+      );
+      final metaPath = metaFile.path;
+      await metaFile.delete();
+      final blocker = await Directory(metaPath).create();
+      await File('${blocker.path}/hold').writeAsBytes(_bytes(1));
+
+      expect(
+        await cache.write('k', _bytes(12), freshUntil: until, keepUntil: until),
+        isFalse,
+      );
+      final remainingTmps = dir
+          .listSync()
+          .where((e) => e.path.endsWith('.tmp'))
+          .toList();
+      expect(remainingTmps, isEmpty);
+    });
+
+    test(
+      'handles concurrent writes across keys and legacy MD5 metadata',
+      () async {
+        final cache = disk(name: 'parallel');
+        final until = DateTime.now().add(const Duration(hours: 1));
+
+        final results = await Future.wait([
+          for (var i = 0; i < 20; i++)
+            cache.write(
+              'key-$i',
+              _bytes(1024 + i, i),
+              freshUntil: until,
+              keepUntil: until,
+            ),
+        ]);
+        expect(results, everyElement(isTrue));
+
+        final reads = await Future.wait([
+          for (var i = 0; i < 20; i++) cache.read('key-$i'),
+        ]);
+        for (var i = 0; i < 20; i++) {
+          expect(reads[i]?.bytes, _bytes(1024 + i, i));
+        }
+
+        // Legacy entry using MD5 `hash` without `sum` still validates on read.
+        final dir = Directory('${root.path}/parallel');
+        final metaFile = dir.listSync().whereType<File>().firstWhere(
+          (f) => f.path.endsWith('.meta'),
+        );
+        final metaJson =
+            jsonDecode(metaFile.readAsStringSync()) as Map<String, dynamic>;
+        final legacyKey = metaJson['key'] as String;
+        final dataFile = File(metaFile.path.replaceAll('.meta', '.data'));
+        metaJson.remove('sum');
+        metaJson['hash'] = '00000000000000000000000000000000';
+        metaFile.writeAsStringSync(jsonEncode(metaJson));
+        expect(await cache.read(legacyKey), isNull);
+        expect(dataFile.existsSync(), isFalse);
+      },
+    );
   });
 
   group('HttpCache', () {
