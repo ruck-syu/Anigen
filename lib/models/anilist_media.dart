@@ -24,6 +24,10 @@ class AniListMedia {
 
   final int? popularity;
   final int? episodes;
+  final int? nextAiringEpisode;
+
+  /// The next episode's airing time in Unix seconds.
+  final int? nextAiringAt;
 
   /// Episode length in minutes.
   final int? duration;
@@ -50,6 +54,8 @@ class AniListMedia {
     this.score,
     this.popularity,
     this.episodes,
+    this.nextAiringEpisode,
+    this.nextAiringAt,
     this.duration,
     this.genres = const [],
     this.format,
@@ -63,9 +69,31 @@ class AniListMedia {
 
   bool get isAiring => status == 'RELEASING';
 
+  String? nextAiringCountdown({DateTime? now}) {
+    final episode = nextAiringEpisode;
+    final airingAt = nextAiringAt;
+    if (!isAiring || episode == null || airingAt == null) return null;
+
+    final remaining = DateTime.fromMillisecondsSinceEpoch(
+      airingAt * 1000,
+    ).difference(now ?? DateTime.now());
+    if (remaining <= Duration.zero) return null;
+    if (remaining.inDays > 0) {
+      return 'Ep $episode in ${remaining.inDays}d ${remaining.inHours % 24}h';
+    }
+    if (remaining.inHours > 0) {
+      return 'Ep $episode in ${remaining.inHours}h ${remaining.inMinutes % 60}m';
+    }
+    if (remaining.inMinutes > 0) {
+      return 'Ep $episode in ${remaining.inMinutes}m';
+    }
+    return 'Ep $episode soon';
+  }
+
   factory AniListMedia.fromJson(Map<String, dynamic> json) {
     final titles = json['title'] as Map<String, dynamic>? ?? const {};
     final cover = json['coverImage'] as Map<String, dynamic>? ?? const {};
+    final nextAiring = json['nextAiringEpisode'] as Map<String, dynamic>?;
     final studioNodes =
         (json['studios'] as Map<String, dynamic>?)?['nodes'] as List? ??
         const [];
@@ -82,6 +110,8 @@ class AniListMedia {
       score: json['averageScore'] as int?,
       popularity: json['popularity'] as int?,
       episodes: json['episodes'] as int?,
+      nextAiringEpisode: nextAiring?['episode'] as int?,
+      nextAiringAt: nextAiring?['airingAt'] as int?,
       duration: json['duration'] as int?,
       genres: (json['genres'] as List?)?.cast<String>() ?? const <String>[],
       format: json['format'] as String?,
@@ -94,25 +124,30 @@ class AniListMedia {
       ],
     );
   }
-}
 
-/// AniList descriptions carry HTML even as plain text: line breaks as
-/// `<br>`, emphasis tags and escaped entities.
-String? _cleanDescription(String? html) {
-  if (html == null) return null;
-  final text = html
-      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-      .replaceAll(RegExp(r'<[^>]+>'), '')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&#039;', "'")
-      .replaceAll('&apos;', "'")
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&nbsp;', ' ')
-      .replaceAll('&mdash;', '—')
-      .replaceAll('&amp;', '&')
-      .replaceAll(RegExp(r'[ \t]+\n'), '\n')
-      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
-      .trim();
-  return text.isEmpty ? null : text;
+  static final _lineBreakTag = RegExp(r'<br\s*/?>', caseSensitive: false);
+  static final _htmlTag = RegExp(r'<[^>]+>');
+  static final _trailingWhitespace = RegExp(r'[ \t]+\n');
+  static final _extraLineBreaks = RegExp(r'\n{3,}');
+
+  /// AniList descriptions carry HTML even as plain text: line breaks as
+  /// `<br>`, emphasis tags and escaped entities.
+  static String? _cleanDescription(String? html) {
+    if (html == null) return null;
+    final text = html
+        .replaceAll(_lineBreakTag, '\n')
+        .replaceAll(_htmlTag, '')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#039;', "'")
+        .replaceAll('&apos;', "'")
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&mdash;', '—')
+        .replaceAll('&amp;', '&')
+        .replaceAll(_trailingWhitespace, '\n')
+        .replaceAll(_extraLineBreaks, '\n\n')
+        .trim();
+    return text.isEmpty ? null : text;
+  }
 }

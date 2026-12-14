@@ -97,6 +97,7 @@ fragment MediaFields on Media {
   averageScore
   popularity
   episodes
+  nextAiringEpisode { episode airingAt }
   duration
   genres
   format
