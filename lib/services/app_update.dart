@@ -41,6 +41,26 @@ class AppRelease {
   bool get canInstall => downloadUrl != null;
 }
 
+enum UpdateDownloadStage { preparing, downloading, verifying, installing }
+
+@immutable
+class UpdateDownloadProgress {
+  final UpdateDownloadStage stage;
+  final int receivedBytes;
+
+  /// Zero when the installer size is unknown.
+  final int totalBytes;
+
+  const UpdateDownloadProgress({
+    required this.stage,
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+  });
+
+  double? get fraction =>
+      totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
+}
+
 typedef _ShellExecuteWNative =
     IntPtr Function(
       IntPtr hwnd,
@@ -311,10 +331,13 @@ class AppUpdate {
   }
 
   /// Downloads [release]'s installer, verifies its size and optional SHA-256
-  /// checksum, reports progress from 0 to 1, and returns the local file.
+  /// checksum, and returns the local file. [onProgress] reports the download
+  /// fraction when the size is known. [onStatus] also reports stages and bytes
+  /// received when the size is unknown.
   static Future<File> download(
     AppRelease release, {
     void Function(double progress)? onProgress,
+    void Function(UpdateDownloadProgress status)? onStatus,
   }) async {
     final url = _releaseUri(release.downloadUrl);
     if (url == null) throw Exception('invalid update download URL');
@@ -331,6 +354,12 @@ class AppUpdate {
     final client = http.Client();
     _downloading = true;
     try {
+      onStatus?.call(
+        UpdateDownloadProgress(
+          stage: UpdateDownloadStage.preparing,
+          totalBytes: release.downloadSize > 0 ? release.downloadSize : 0,
+        ),
+      );
       final expectedSha256 = await _expectedSha256(client, release);
       final response = await _get(
         client,
@@ -345,21 +374,49 @@ class AppUpdate {
           : response.contentLength ?? 0;
       final sink = part.openWrite();
       var received = 0;
+      int? lastReportedBytes;
+      final statusInterval = Stopwatch()..start();
+
+      void reportDownload() {
+        onStatus?.call(
+          UpdateDownloadProgress(
+            stage: UpdateDownloadStage.downloading,
+            receivedBytes: received,
+            totalBytes: total,
+          ),
+        );
+        lastReportedBytes = received;
+        statusInterval.reset();
+      }
+
       try {
         await sink.addStream(
           response.stream.timeout(_timeout).map((chunk) {
             received += chunk.length;
             if (total > 0) onProgress?.call((received / total).clamp(0.0, 1.0));
+            if (onStatus != null &&
+                (lastReportedBytes == null ||
+                    statusInterval.elapsedMilliseconds >= 50)) {
+              reportDownload();
+            }
             return chunk;
           }),
         );
       } finally {
         await sink.close();
       }
+      if (onStatus != null && lastReportedBytes != received) reportDownload();
       if (total > 0 && received != total) {
         throw Exception('download size did not match the expected size');
       }
       if (expectedSha256 != null) {
+        onStatus?.call(
+          UpdateDownloadProgress(
+            stage: UpdateDownloadStage.verifying,
+            receivedBytes: received,
+            totalBytes: total,
+          ),
+        );
         final digest = await sha256.bind(part.openRead()).first;
         if (digest.toString() != expectedSha256) {
           throw Exception('checksum did not match the release');

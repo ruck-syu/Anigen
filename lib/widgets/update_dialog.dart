@@ -1,13 +1,14 @@
-import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:anigen/services/app_update.dart';
+import 'package:anigen/services/playback_controller.dart';
 
 /// Tells you, once the app has settled, when a newer release is out.
 ///
-/// Closing the notice skips that version; letting it time out shows it again
+/// Skipping saves the version. Dismissing the dialog allows a reminder on the
 /// next launch.
 class UpdateNotice {
   UpdateNotice._();
@@ -15,51 +16,55 @@ class UpdateNotice {
   static const _skippedKey = 'update_skipped_version';
   static bool _checked = false;
 
-  /// Checks GitHub once per launch and shows a snack bar from [context]'s
-  /// messenger if there's something newer.
-  static Future<void> check(BuildContext context) async {
-    if (_checked || !AppUpdate.canCheck) return;
-    _checked = true;
-    final messenger = ScaffoldMessenger.of(context);
+  @visibleForTesting
+  static void resetForTesting() => _checked = false;
+
+  /// Checks GitHub once per launch and shows a popup for a newer release.
+  /// Tests can pass [loadLatest] to check with a simulated release.
+  static Future<void> check(
+    BuildContext context, {
+    Future<AppRelease?> Function()? loadLatest,
+  }) async {
+    if (_checked || !context.mounted) return;
+    if (loadLatest == null && !AppUpdate.canCheck) return;
     final navigator = Navigator.of(context, rootNavigator: true);
-    AppRelease? release;
+    _checked = true;
+    final AppRelease? latest;
     try {
-      release = await AppUpdate.latest();
+      latest = await (loadLatest ?? AppUpdate.latest)();
     } catch (_) {
       // Offline or rate limited; the next launch tries again
       return;
     }
+    final release = latest;
     if (release == null || !AppUpdate.isNewer(release)) return;
-    final prefs = await SharedPreferences.getInstance();
-    if (prefs.getString(_skippedKey) == release.version) return;
-    if (!navigator.mounted) return;
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+      if (prefs.getString(_skippedKey) == release.version) return;
+    } catch (_) {
+      // Storage failure shouldn't crash or hide the update check.
+    }
+    if (!context.mounted || !navigator.mounted) return;
+    // Never pop up over active playback (e.g. fullscreen video) or another route.
+    if (PlaybackController.instance.isActive ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
 
-    final found = release;
-    final installs = found.canInstall;
-    final controller = messenger.showSnackBar(
-      SnackBar(
-        content: Text('anigen v${found.version} is out'),
-        duration: const Duration(seconds: 10),
-        showCloseIcon: true,
-        action: SnackBarAction(
-          label: installs ? 'update' : 'view release',
-          onPressed: () => installs
-              ? showDialog<void>(
-                  context: navigator.context,
-                  barrierDismissible: false,
-                  builder: (context) => UpdateDialog(release: found),
-                )
-              : openReleasePage(found),
-        ),
-      ),
+    var skipped = false;
+    await showDialog<void>(
+      context: navigator.context,
+      useRootNavigator: true,
+      barrierDismissible: false,
+      builder: (context) =>
+          UpdateDialog(release: release, onSkip: () => skipped = true),
     );
-    unawaited(
-      controller.closed.then((reason) {
-        if (reason == SnackBarClosedReason.dismiss) {
-          prefs.setString(_skippedKey, found.version);
-        }
-      }),
-    );
+    if (skipped && prefs != null) {
+      try {
+        await prefs.setString(_skippedKey, release.version);
+      } catch (_) {}
+    }
   }
 }
 
@@ -70,20 +75,33 @@ Future<void> openReleasePage(AppRelease release) =>
 /// Android, Windows, and macOS (with a fallback link to the release page).
 class UpdateDialog extends StatefulWidget {
   final AppRelease release;
+  final VoidCallback? onSkip;
+  final Future<bool> Function() canInstall;
+  final Future<File> Function(
+    AppRelease release, {
+    void Function(UpdateDownloadProgress status)? onStatus,
+  })
+  download;
+  final Future<void> Function(File packageFile) install;
 
-  const UpdateDialog({super.key, required this.release});
+  const UpdateDialog({
+    super.key,
+    required this.release,
+    this.onSkip,
+    this.canInstall = AppUpdate.canInstall,
+    this.download = AppUpdate.download,
+    this.install = AppUpdate.install,
+  });
 
   @override
   State<UpdateDialog> createState() => _UpdateDialogState();
 }
 
 class _UpdateDialogState extends State<UpdateDialog> {
-  double? _progress;
+  UpdateDownloadProgress? _progress;
   String? _error;
   bool _needsPermission = false;
   bool _busy = false;
-
-  bool get _downloading => _progress != null;
 
   bool get _installs => widget.release.canInstall;
 
@@ -93,38 +111,65 @@ class _UpdateDialogState extends State<UpdateDialog> {
       _busy = true;
       _needsPermission = false;
       _error = null;
+      if (_installs) {
+        _progress = const UpdateDownloadProgress(
+          stage: UpdateDownloadStage.preparing,
+        );
+      }
     });
+    var closed = false;
     try {
       if (!_installs) {
         await openReleasePage(widget.release);
-        if (mounted) Navigator.of(context).pop();
+        if (mounted) {
+          closed = true;
+          Navigator.of(context).pop();
+        }
         return;
       }
-      final canInstall = await AppUpdate.canInstall();
+      final canInstall = await widget.canInstall();
       if (!mounted) return;
       if (!canInstall) {
         // Android wants the "install unknown apps" switch on first
-        setState(() => _needsPermission = true);
+        setState(() {
+          _progress = null;
+          _needsPermission = true;
+        });
         await AppUpdate.openInstallSettings();
         return;
       }
-      setState(() => _progress = 0);
-      final packageFile = await AppUpdate.download(
+      final packageFile = await widget.download(
         widget.release,
-        onProgress: (progress) {
+        onStatus: (progress) {
           if (mounted) setState(() => _progress = progress);
         },
       );
       if (!mounted) return;
-      setState(() => _progress = 1);
-      await AppUpdate.install(packageFile);
-      if (mounted) Navigator.of(context).pop();
+      setState(() {
+        _progress = UpdateDownloadProgress(
+          stage: UpdateDownloadStage.installing,
+          receivedBytes: _progress?.receivedBytes ?? 0,
+          totalBytes: _progress?.totalBytes ?? 0,
+        );
+      });
+      // Paint the installing stage before a desktop installer exits the app,
+      // but don't hang if frames are paused (minimized/backgrounded).
+      await WidgetsBinding.instance.endOfFrame.timeout(
+        const Duration(milliseconds: 300),
+        onTimeout: () {},
+      );
+      if (!mounted) return;
+      await widget.install(packageFile);
+      if (mounted) {
+        closed = true;
+        Navigator.of(context).pop();
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
       }
     } finally {
-      if (mounted) {
+      if (mounted && !closed) {
         setState(() {
           _busy = false;
           _progress = null;
@@ -133,73 +178,126 @@ class _UpdateDialogState extends State<UpdateDialog> {
     }
   }
 
+  static String _formatBytes(int bytes, {bool wholeMb = false}) {
+    if (bytes < 1024 * 1024) {
+      final kb = (bytes / 1024).round();
+      return '${kb < 1 && bytes > 0 ? 1 : kb} KB';
+    }
+    final mb = bytes / (1024 * 1024);
+    return wholeMb
+        ? '${mb.toStringAsFixed(0)} MB'
+        : '${mb.toStringAsFixed(1)} MB';
+  }
+
+  String _progressLabel(UpdateDownloadProgress progress) {
+    switch (progress.stage) {
+      case UpdateDownloadStage.preparing:
+        return 'preparing download...';
+      case UpdateDownloadStage.downloading:
+        final received = _formatBytes(progress.receivedBytes);
+        final fraction = progress.fraction;
+        if (fraction == null) return 'downloading · $received';
+        final total = _formatBytes(progress.totalBytes);
+        final percent = (progress.receivedBytes * 100 ~/ progress.totalBytes)
+            .clamp(0, 100);
+        return 'downloading $percent% · $received / $total';
+      case UpdateDownloadStage.verifying:
+        return 'verifying checksum...';
+      case UpdateDownloadStage.installing:
+        return AppUpdate.restartsOnInstall
+            ? 'installing and restarting...'
+            : 'installing...';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final release = widget.release;
-    final sizeMb = release.downloadSize / (1024 * 1024);
+    final progress = _progress;
+    final notesContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          AppUpdate.currentVersion.isNotEmpty
+              ? 'you have v${AppUpdate.currentVersion}'
+              : 'you have a local build',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        if (release.notes.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(release.notes, style: theme.textTheme.bodyMedium),
+        ],
+      ],
+    );
+    final statusWidgets = <Widget>[
+      if (_needsPermission) ...[
+        const SizedBox(height: 12),
+        const Text(
+          'allow anigen to install apps, then come back and tap '
+          'update again',
+        ),
+      ],
+      if (progress != null) ...[
+        const SizedBox(height: 16),
+        LinearProgressIndicator(
+          value: progress.stage == UpdateDownloadStage.downloading
+              ? progress.fraction
+              : null,
+        ),
+        const SizedBox(height: 6),
+        Text(_progressLabel(progress), style: theme.textTheme.bodySmall),
+      ],
+      if (_error != null) ...[
+        const SizedBox(height: 12),
+        Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+      ],
+    ];
+    final compact =
+        MediaQuery.sizeOf(context).height < 520 ||
+        MediaQuery.textScalerOf(context).scale(14) > 22;
     return PopScope(
       canPop: !_busy,
       child: AlertDialog(
         title: Text('v${release.version} is out'),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480, maxHeight: 360),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  AppUpdate.currentVersion.isNotEmpty
-                      ? 'you have v${AppUpdate.currentVersion}'
-                      : 'you have a local build',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+          child: compact
+              ? SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [notesContent, ...statusWidgets],
                   ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(child: SingleChildScrollView(child: notesContent)),
+                    ...statusWidgets,
+                  ],
                 ),
-                if (release.notes.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(release.notes, style: theme.textTheme.bodyMedium),
-                ],
-                if (_needsPermission) ...[
-                  const SizedBox(height: 12),
-                  const Text(
-                    'allow anigen to install apps, then come back and tap '
-                    'update again',
-                  ),
-                ],
-                if (_downloading) ...[
-                  const SizedBox(height: 16),
-                  LinearProgressIndicator(value: _progress),
-                  const SizedBox(height: 6),
-                  Text(
-                    _progress! >= 1
-                        ? (AppUpdate.restartsOnInstall
-                              ? 'installing and restarting...'
-                              : 'installing...')
-                        : 'downloading ${(_progress! * 100).round()}%',
-                    style: theme.textTheme.labelSmall,
-                  ),
-                ],
-                if (_error != null) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    _error!,
-                    style: TextStyle(color: theme.colorScheme.error),
-                  ),
-                ],
-              ],
-            ),
-          ),
         ),
         actions: [
           TextButton(
             onPressed: _busy ? null : () => Navigator.of(context).pop(),
             child: const Text('later'),
           ),
-          if (_installs)
+          if (widget.onSkip != null && !_busy)
             TextButton(
-              onPressed: _busy ? null : () => openReleasePage(release),
+              onPressed: () {
+                widget.onSkip!();
+                Navigator.of(context).pop();
+              },
+              child: const Text('skip version'),
+            ),
+          if (_installs && !_busy)
+            TextButton(
+              onPressed: () => openReleasePage(release),
               child: const Text('release page'),
             ),
           FilledButton(
@@ -207,8 +305,8 @@ class _UpdateDialogState extends State<UpdateDialog> {
             child: Text(
               !_installs
                   ? 'view release'
-                  : sizeMb > 0
-                  ? 'update · ${sizeMb.toStringAsFixed(0)} MB'
+                  : release.downloadSize > 0
+                  ? 'update · ${_formatBytes(release.downloadSize, wholeMb: true)}'
                   : 'update',
             ),
           ),
