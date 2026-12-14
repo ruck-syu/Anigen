@@ -1,15 +1,9 @@
 name: Release
 
-# Runs on pushes to main (including merged PRs) or manual dispatch. Runs full
-# format/analyze/test checks first, then builds Android, Windows and macOS,
-# verifies all checksums, and publishes them as one GitHub release.
+# Runs only when triggered manually (Actions -> Release -> Run workflow). Runs
+# full format/analyze/test checks first, then builds Android, Windows and
+# macOS, verifies all checksums, and publishes them as one GitHub release.
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '**.md'
-      - 'linux/**'
   workflow_dispatch:
 
 permissions:
@@ -60,6 +54,13 @@ jobs:
       version: ${{ steps.pick.outputs.version }}
       code: ${{ steps.pick.outputs.code }}
     steps:
+      # Releases are only cut from main; every build job needs this one
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Releases can only be run from main (got ${{ github.ref }})"
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@v4
 
