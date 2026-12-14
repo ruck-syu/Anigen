@@ -1,10 +1,10 @@
 import 'dart:convert';
 
-/// Version identifier for a scraper manifest or individual scraper (`X.Y`, e.g.
-/// `3.1`). Also accepts legacy positive integers (treated as `<n>.0`) so older
-/// custom repositories continue to parse and upgrade cleanly.
+/// Version of a scraper manifest or entry, with support for legacy integers.
 class ScraperVersion implements Comparable<ScraperVersion> {
-  static final _xyPattern = RegExp(r'^(\d+)\.(\d+)$');
+  // Canonical X.Y (no leading zeros, bounded digits so int.parse cannot
+  // overflow and Dart/JS validators stay in lockstep).
+  static final _xyPattern = RegExp(r'^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$');
 
   final int major;
   final int minor;
@@ -12,28 +12,46 @@ class ScraperVersion implements Comparable<ScraperVersion> {
 
   const ScraperVersion._(this.major, this.minor, this.label);
 
-  /// Parses an `"X.Y"` string (e.g. `"3.1"`) or a legacy positive integer.
+  /// Canonical `major.minor` key for caches and comparisons.
+  String get canonical => '$major.$minor';
+
+  /// Parses a canonical `X.Y` string or a legacy positive integer.
   factory ScraperVersion.parse(Object? value) {
-    if (value is String) {
-      final trimmed = value.trim();
-      final match = _xyPattern.firstMatch(trimmed);
-      if (match == null) {
-        throw FormatException('Invalid scraper version "$value", expected X.Y');
-      }
-      final major = int.parse(match.group(1)!);
-      final minor = int.parse(match.group(2)!);
-      return ScraperVersion._(major, minor, '$major.$minor');
-    }
     if (value is int && value >= 1) {
       return ScraperVersion._(value, 0, '$value');
+    }
+    if (value is String) {
+      final match = _xyPattern.firstMatch(value);
+      if (match != null) {
+        final major = int.parse(match.group(1)!);
+        final minor = int.parse(match.group(2)!);
+        if (major > 0 || minor > 0) {
+          return ScraperVersion._(major, minor, '$major.$minor');
+        }
+      }
     }
     throw FormatException('Invalid scraper version "$value", expected X.Y');
   }
 
+  /// Parses `versionName` (canonical `X.Y`) when present, falling back to
+  /// `version` (either `X.Y` or legacy integer). Keeps integer `version`
+  /// compatible with older Anigen builds while letting newer builds use `X.Y`.
+  static ScraperVersion parseManifestField(Map<String, dynamic> json) {
+    final base = ScraperVersion.parse(json['version']);
+    final named = json['versionName'];
+    if (named == null) return base;
+    if (named is! String) {
+      throw FormatException(
+        'Invalid scraper versionName "$named", expected X.Y',
+      );
+    }
+    return ScraperVersion.parse(named);
+  }
+
   @override
   int compareTo(ScraperVersion other) {
-    final majorCmp = major.compareTo(other.major);
-    if (majorCmp != 0) return majorCmp;
+    final majorComparison = major.compareTo(other.major);
+    if (majorComparison != 0) return majorComparison;
     return minor.compareTo(other.minor);
   }
 
@@ -83,7 +101,7 @@ class ScraperEntry {
     final id = (json['id'] as String).trim();
     final name = (json['name'] as String).trim();
     final host = (json['host'] as String).trim();
-    final version = ScraperVersion.parse(json['version']);
+    final version = ScraperVersion.parseManifestField(json);
     final script = (json['script'] as String).trim();
     final idPattern = (json['idPattern'] as String?)?.trim();
     final notes = (json['notes'] as String?)?.trim();
@@ -136,7 +154,7 @@ class ScraperManifest {
 
   factory ScraperManifest.fromJson(Map<String, dynamic> json) {
     final runtimeVersion = json['runtimeVersion'] as int;
-    final version = ScraperVersion.parse(json['version']);
+    final version = ScraperVersion.parseManifestField(json);
     final rawScrapers = json['scrapers'] as List;
     final scrapers = [
       for (final item in rawScrapers)
@@ -199,7 +217,7 @@ class ScraperBundle {
   /// Cache namespace key so switching scrapers or upgrading versions never
   /// reuses stale cached answers.
   String get cacheNamespace =>
-      '${entry.id}:${manifest.version}:${entry.version}';
+      '${entry.id}:${manifest.version.canonical}:${entry.version.canonical}';
 
   /// Turns user-friendly repo inputs into a raw `manifest.json` URL.
   ///
