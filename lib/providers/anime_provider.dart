@@ -84,10 +84,15 @@ class AnimeProvider {
     String animeId,
     String episodeNumber, {
     String? episodeId,
+    String? audio,
   }) {
     return _withScraper(
-      (scraper) =>
-          scraper.getStreamLink(animeId, episodeNumber, episodeId: episodeId),
+      (scraper) => scraper.getStreamLink(
+        animeId,
+        episodeNumber,
+        episodeId: episodeId,
+        audio: audio,
+      ),
       isFailure: (result) => result == null,
     );
   }

@@ -1,12 +1,19 @@
+import 'dart:async';
+
+import 'package:anigen/models/anime.dart';
 import 'package:anigen/services/library_store.dart';
 import 'package:anigen/services/playback_controller.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _AudioPlayer extends Fake implements NativePlayer {
   final _events = _PlayerEvents();
   final commands = <List<String>>[];
+  final opened = <Media>[];
+  final selectedAudio = <AudioTrack>[];
+  final selectedSubtitles = <SubtitleTrack>[];
 
   @override
   PlayerStream get stream => _events.stream;
@@ -17,6 +24,64 @@ class _AudioPlayer extends Fake implements NativePlayer {
   void setPlaying(bool playing, {bool completed = false}) {
     state = state.copyWith(playing: playing, completed: completed);
     _events.emit(playing, completed);
+  }
+
+  void setPosition(Duration position) {
+    state = state.copyWith(position: position);
+    _events.positionController.add(position);
+  }
+
+  void setTracks(Tracks tracks) {
+    state = state.copyWith(tracks: tracks);
+    _events.tracksController.add(tracks);
+  }
+
+  @override
+  Future<void> open(
+    Playable playable, {
+    bool play = true,
+    bool synchronized = true,
+  }) async {
+    final media = playable as Media;
+    opened.add(media);
+    state = PlayerState(
+      duration: const Duration(minutes: 5),
+      position: media.start ?? Duration.zero,
+      playing: play,
+    );
+  }
+
+  @override
+  Future<void> play({bool synchronized = true}) async => setPlaying(true);
+
+  @override
+  Future<void> setRate(double rate, {bool synchronized = true}) async {
+    state = state.copyWith(rate: rate);
+  }
+
+  @override
+  Future<void> setAudioTrack(
+    AudioTrack track, {
+    bool synchronized = true,
+  }) async {
+    selectedAudio.add(track);
+    state = state.copyWith(track: state.track.copyWith(audio: track));
+  }
+
+  @override
+  Future<void> setSubtitleTrack(
+    SubtitleTrack track, {
+    bool synchronized = true,
+  }) async {
+    selectedSubtitles.add(track);
+  }
+
+  @override
+  Future<void> setVideoTrack(
+    VideoTrack track, {
+    bool synchronized = true,
+  }) async {
+    state = state.copyWith(track: state.track.copyWith(video: track));
   }
 
   @override
@@ -50,6 +115,7 @@ class _PlayerEvents extends PlatformPlayer {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late _AudioPlayer native;
   late PlaybackController playback;
 
@@ -132,4 +198,326 @@ void main() {
     },
     variant: TargetPlatformVariant.all(excluding: releaseIdleAudio.values),
   );
+
+  group('episode playback', () {
+    const title = LibraryTitle(title: 'Test', animeId: 'test-1', malId: 42);
+    final first = Episode(number: '1', url: 'ep-1');
+    final second = Episode(number: '2', url: 'ep-2');
+    final library = LibraryStore.instance;
+    final requests = <(String, String?, String?)>[];
+    final skipRequests = <(int, int)>[];
+    late DateTime now;
+    late Future<Map<String, String>?> Function(String, String?) streamFor;
+    late Future<List<SkipInterval>> Function(int, int) skipsFor;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      await library.load();
+      library.clearHistory();
+      requests.clear();
+      skipRequests.clear();
+      now = DateTime.utc(2026);
+      streamFor = (number, audio) async => {
+        'url': 'https://cdn.test/$number-$audio.m3u8',
+        'availableAudio': '["sub","dub"]',
+      };
+      skipsFor = (_, _) async => const [];
+      native = _AudioPlayer();
+      playback = PlaybackController.withPlayer(
+        Player(platformPlayer: native),
+        clock: () => now,
+        streamFetcher: (animeId, number, {episodeId, audio}) {
+          requests.add((animeId, episodeId, audio));
+          return streamFor(number, audio);
+        },
+        skipFetcher: (malId, number) {
+          skipRequests.add((malId, number));
+          return skipsFor(malId, number);
+        },
+      );
+    });
+
+    tearDown(() async {
+      await playback.close();
+      await native.dispose();
+      playback.dispose();
+    });
+
+    Future<void> play({LibraryTitle show = title, Episode? episode}) =>
+        playback.play(
+          title: show,
+          episodes: [first, second],
+          episode: episode ?? first,
+        );
+
+    Future<void> moveTo(int seconds) async {
+      native.setPosition(Duration(seconds: seconds));
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    test(
+      'warms skips at 75 seconds and reuses an in-flight prefetch',
+      () async {
+        final pending = Completer<Map<String, String>>();
+        final original = streamFor;
+        streamFor = (number, audio) =>
+            number == '2' ? pending.future : original(number, audio);
+
+        await play();
+        await moveTo(224);
+        expect(requests, [('test-1', 'ep-1', 'sub')]);
+        expect(skipRequests, [(42, 1)]);
+        await moveTo(225);
+        await moveTo(226);
+        expect(skipRequests, [(42, 1), (42, 2)]);
+        expect(requests, [
+          ('test-1', 'ep-1', 'sub'),
+          ('test-1', 'ep-2', 'sub'),
+        ]);
+
+        final next = playback.playNext();
+        await Future<void>.delayed(Duration.zero);
+        expect(native.opened, hasLength(1));
+        pending.complete({'url': 'https://cdn.test/prefetched.m3u8'});
+        await next;
+        expect(native.opened.last.uri, 'https://cdn.test/prefetched.m3u8');
+        expect(requests, hasLength(2));
+      },
+    );
+
+    test(
+      'fetches a fresh stream when the prefetch is ten minutes old',
+      () async {
+        await play();
+        await moveTo(240);
+        now = now.add(const Duration(minutes: 10));
+        streamFor = (_, _) async => {'url': 'https://cdn.test/fresh.m3u8'};
+        await playback.playNext();
+        expect(requests, [
+          ('test-1', 'ep-1', 'sub'),
+          ('test-1', 'ep-2', 'sub'),
+          ('test-1', 'ep-2', 'sub'),
+        ]);
+        expect(native.opened.last.uri, 'https://cdn.test/fresh.m3u8');
+      },
+    );
+
+    test(
+      'a failed prefetch is retried only when the episode is requested',
+      () async {
+        final original = streamFor;
+        streamFor = (number, audio) async {
+          if (number == '2' && requests.length == 2) {
+            throw StateError('offline');
+          }
+          return original(number, audio);
+        };
+        await play();
+        await moveTo(240);
+        await moveTo(250);
+        expect(requests, hasLength(2));
+        await playback.playNext();
+        expect(requests, hasLength(3));
+        expect(playback.error, isNull);
+        expect(native.opened.last.uri, 'https://cdn.test/2-sub.m3u8');
+      },
+    );
+
+    for (final action in ['retry', 'close', 'show change']) {
+      test('$action discards the prefetched stream', () async {
+        await play();
+        await moveTo(240);
+        switch (action) {
+          case 'retry':
+            await playback.retry();
+          case 'close':
+            await playback.close();
+          case 'show change':
+            await play(
+              show: const LibraryTitle(title: 'Other', animeId: 'other'),
+            );
+        }
+        streamFor = (_, _) async => {
+          'url': 'https://cdn.test/after-invalidation.m3u8',
+        };
+        await play(episode: second);
+        expect(
+          native.opened.last.uri,
+          'https://cdn.test/after-invalidation.m3u8',
+        );
+      });
+    }
+
+    test(
+      'switching Sub and Dub discards prefetch and keeps paused position',
+      () async {
+        library.setResume(false);
+        await play();
+        expect(playback.availableAudio, ['sub', 'dub']);
+        await moveTo(240);
+        await moveTo(8);
+        native.state = native.state.copyWith(playing: false);
+        await playback.setAudioPreference('dub');
+        await library.load();
+        expect(library.preferredAudio, 'dub');
+        expect(playback.audio, 'dub');
+        expect(native.state.playing, isFalse);
+        expect(native.opened.last.start, const Duration(seconds: 8));
+        await playback.setAudioPreference('sub');
+        await playback.playNext();
+        expect(requests, [
+          ('test-1', 'ep-1', 'sub'),
+          ('test-1', 'ep-2', 'sub'),
+          ('test-1', 'ep-1', 'dub'),
+          ('test-1', 'ep-1', 'sub'),
+          ('test-1', 'ep-2', 'sub'),
+        ]);
+      },
+    );
+
+    test('applies stored speed, subtitles off, and audio on load', () async {
+      library.setPlaybackRate(1.5);
+      library.setPreferredSubtitle(null);
+      library.setPreferredAudio('dub');
+      await library.load();
+      streamFor = (_, _) async => {
+        'url': 'https://cdn.test/video.m3u8',
+        'subtitle': 'https://cdn.test/en.vtt',
+      };
+      await play();
+      await Future<void>.delayed(Duration.zero);
+      expect(requests.single, ('test-1', 'ep-1', 'dub'));
+      expect(native.state.rate, 1.5);
+      expect(playback.subtitle, isNull);
+      expect(native.selectedSubtitles, [SubtitleTrack.no()]);
+      await playback.setRate(1.75);
+      await playback.playNext();
+      expect(native.state.rate, 1.75);
+      await library.load();
+      expect(library.playbackRate, 1.75);
+    });
+
+    test(
+      'selects embedded dub when tracks arrive and offers unique resolutions',
+      () async {
+        library.setPreferredAudio('dub');
+        await play();
+        const japanese = AudioTrack('1', null, 'jpn');
+        const english = AudioTrack('2', null, 'en-US');
+        const german = AudioTrack('3', 'German', null);
+        const hd = VideoTrack('1', null, null, h: 720);
+        const fullHd = VideoTrack('2', null, null, h: 1080);
+        native.setTracks(
+          Tracks(
+            audio: [
+              AudioTrack.auto(),
+              AudioTrack.no(),
+              japanese,
+              english,
+              german,
+            ],
+            video: [
+              VideoTrack.auto(),
+              hd,
+              fullHd,
+              const VideoTrack('3', null, null, h: 720),
+              const VideoTrack('4', null, null),
+            ],
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(playback.audioTracks, [japanese, english, german]);
+        expect(native.selectedAudio, [english]);
+        expect(playback.videoTracks, [fullHd, hd]);
+        await playback.setAudioTrack(german);
+        await playback.setVideoTrack(hd);
+        expect(native.state.track.audio, german);
+        expect(native.state.track.video, hd);
+        await playback.setVideoTrack(VideoTrack.auto());
+        expect(native.state.track.video, VideoTrack.auto());
+      },
+    );
+
+    test('uses the scraper default for embedded audio in Sub mode', () async {
+      streamFor = (_, _) async => {
+        'url': 'https://cdn.test/video.m3u8',
+        'defaultAudio': 'jpn',
+      };
+      const japanese = AudioTrack('1', null, 'ja');
+      const english = AudioTrack('2', null, 'eng');
+      await play();
+      native.setTracks(const Tracks(audio: [english, japanese]));
+      await Future<void>.delayed(Duration.zero);
+      expect(native.selectedAudio, [japanese]);
+    });
+
+    for (final caseName in ['empty', 'throws', 'no MAL ID']) {
+      test('uses embedded skip times when AniSkip is $caseName', () async {
+        if (caseName == 'throws') {
+          skipsFor = (_, _) async => throw StateError('offline');
+        }
+        streamFor = (_, _) async => {
+          'url': 'https://cdn.test/video.m3u8',
+          'skips':
+              '[{"type":"op","start":2.5,"end":90},'
+              '{"type":"ed","start":240,"end":285}]',
+        };
+        await play(
+          show: caseName == 'no MAL ID'
+              ? const LibraryTitle(title: 'Test', animeId: 'test-1')
+              : title,
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(playback.skips.map((skip) => skip.type), ['op', 'ed']);
+        expect(playback.skips.first.start, const Duration(milliseconds: 2500));
+        expect(
+          playback.skipAt(const Duration(seconds: 5))?.end,
+          const Duration(seconds: 90),
+        );
+      });
+    }
+
+    test('reflects resolved audio when dub falls back to sub', () async {
+      LibraryStore.instance.setPreferredAudio('dub');
+      streamFor = (_, _) async => {
+        'url': 'https://cdn.test/video.m3u8',
+        'audio': 'sub',
+        'availableAudio': '["sub"]',
+      };
+      await play();
+      expect(playback.audio, 'sub');
+    });
+
+    test(
+      'selects Japanese audio in Sub mode even without scraper defaultAudio',
+      () async {
+        streamFor = (_, _) async => {'url': 'https://cdn.test/video.m3u8'};
+        const english = AudioTrack('1', 'English', 'en');
+        const japanese = AudioTrack('2', 'Japanese', 'ja');
+        await play();
+        native.setTracks(const Tracks(audio: [english, japanese]));
+        await Future<void>.delayed(Duration.zero);
+        expect(native.selectedAudio, [japanese]);
+      },
+    );
+
+    test('merges embedded outro when AniSkip only provides intro', () async {
+      skipsFor = (_, _) async => const [
+        SkipInterval('op', Duration(seconds: 10), Duration(seconds: 95)),
+      ];
+      streamFor = (_, _) async => {
+        'url': 'https://cdn.test/video.m3u8',
+        'skips':
+            '[{"type":"op","start":5,"end":80},'
+            '{"type":"ed","start":240,"end":285},'
+            '{"type":"ed","start":1200000,"end":1290000}]',
+      };
+      await play();
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.skips.map((skip) => skip.type), ['op', 'ed']);
+      // AniSkip wins for op; valid embedded ed fills in; out-of-range ms entry dropped.
+      expect(playback.skips.first.start, const Duration(seconds: 10));
+      expect(playback.skips.last.start, const Duration(seconds: 240));
+    });
+  });
 }
