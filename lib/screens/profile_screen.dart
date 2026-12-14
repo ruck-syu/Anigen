@@ -86,6 +86,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 'COMPLETED': 'Completed',
               }
             : const <String, String>{};
+        final entriesByStatus = <String, List<AniListEntry>>{
+          for (final status in statuses.keys) status: [],
+        };
+        if (signedIn) {
+          for (final entry in account.entries) {
+            entriesByStatus[entry.status]?.add(entry);
+          }
+        }
         final tabs = ['History', ...statuses.values, 'Favourites', 'Account'];
         return DefaultTabController(
           key: ValueKey(signedIn),
@@ -123,12 +131,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
             body: TabBarView(
               children: [
                 _History(entries: history),
-                for (final status in statuses.keys)
-                  AniListEntryGrid(
-                    entries: account.entries
-                        .where((entry) => entry.status == status)
-                        .toList(),
-                  ),
+                for (final entries in entriesByStatus.values)
+                  AniListEntryGrid(entries: entries),
                 if (favourites.isEmpty)
                   const _LibraryEmpty(
                     icon: Icons.favorite_border_rounded,

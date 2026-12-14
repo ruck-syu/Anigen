@@ -81,17 +81,18 @@ class SourceMatcher {
     return type.toLowerCase() == expected ? 0.1 : -0.15;
   }
 
+  static final _titleTag = RegExp(r'\((tv|uncensored|dub|sub)\)');
+  static final _ordinalSeason = RegExp(r'\b(\d+)(?:st|nd|rd|th) season\b');
+  static final _nonWordCharacters = RegExp(r'[^a-z0-9]+');
+
   /// Lower case words, with the site's "(TV)" tag dropped and "2nd Season"
   /// written the same way as "Season 2".
   static String _normalise(String title) => title
       .toLowerCase()
       .replaceAll('&', ' and ')
-      .replaceAll(RegExp(r'\((tv|uncensored|dub|sub)\)'), ' ')
-      .replaceAllMapped(
-        RegExp(r'\b(\d+)(?:st|nd|rd|th) season\b'),
-        (m) => 'season ${m[1]}',
-      )
-      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .replaceAll(_titleTag, ' ')
+      .replaceAllMapped(_ordinalSeason, (m) => 'season ${m[1]}')
+      .replaceAll(_nonWordCharacters, ' ')
       .trim();
 
   /// 1 for the same words, falling with each word one has and the other
