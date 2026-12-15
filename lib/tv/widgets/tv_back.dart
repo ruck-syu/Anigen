@@ -3,7 +3,8 @@ import 'package:flutter/services.dart';
 
 /// Route keyboard and gamepad Back through the same PopScope as Android Back.
 class TvBack extends StatelessWidget {
-  const TvBack({super.key, required this.child});
+  const TvBack({super.key, required this.child, this.enabled = true});
+  final bool enabled;
   final Widget child;
 
   @override
@@ -13,7 +14,7 @@ class TvBack extends StatelessWidget {
       if (event.logicalKey == LogicalKeyboardKey.escape ||
           event.logicalKey == LogicalKeyboardKey.goBack ||
           event.logicalKey == LogicalKeyboardKey.gameButtonB) {
-        if (event is KeyDownEvent) {
+        if (enabled && event is KeyDownEvent) {
           Navigator.maybePop(context).then((handled) {
             if (!handled) SystemNavigator.pop();
           });

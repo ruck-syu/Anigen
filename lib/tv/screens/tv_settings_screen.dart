@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:anigen/services/app_update.dart';
 import 'package:anigen/services/library_store.dart';
@@ -23,7 +25,7 @@ class TvSettingsScreen extends StatelessWidget {
     return TvSectionPage(
       title: 'Settings',
       child: ListenableBuilder(
-        listenable: store,
+        listenable: whileTvVisible(context, store),
         builder: (context, _) {
           final settings = <(String, Object, VoidCallback)>[
             (
@@ -130,7 +132,8 @@ class TvSettingsScreen extends StatelessWidget {
                   focusNode: node,
                   onSelect: () => showDialog<void>(
                     context: context,
-                    builder: (_) => _UpdateDialog(loadLatest: loadLatest),
+                    barrierDismissible: false,
+                    builder: (_) => TvUpdateDialog(loadLatest: loadLatest),
                   ),
                 ),
               ),
@@ -144,14 +147,28 @@ class TvSettingsScreen extends StatelessWidget {
 
 /// The phone dialog uses touch actions. Keep a stable focus target through
 /// every stage while using the same release lookup and verified installer.
-class _UpdateDialog extends StatefulWidget {
-  const _UpdateDialog({required this.loadLatest});
+class TvUpdateDialog extends StatefulWidget {
+  const TvUpdateDialog({
+    super.key,
+    this.loadLatest = AppUpdate.latest,
+    this.canInstall = AppUpdate.canInstall,
+    this.download = AppUpdate.download,
+    this.install = AppUpdate.install,
+  });
   final Future<AppRelease?> Function() loadLatest;
+  final Future<bool> Function() canInstall;
+  final Future<File> Function(
+    AppRelease, {
+    ValueChanged<UpdateDownloadProgress>? onStatus,
+  })
+  download;
+  final Future<void> Function(File) install;
+
   @override
-  State<_UpdateDialog> createState() => _UpdateDialogState();
+  State<TvUpdateDialog> createState() => _UpdateDialogState();
 }
 
-class _UpdateDialogState extends State<_UpdateDialog> {
+class _UpdateDialogState extends State<TvUpdateDialog> {
   AppRelease? _release;
   String _message = 'Checking for updates…';
   bool _failed = false;
@@ -202,7 +219,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       if (!release.canInstall) {
         await openReleasePage(release);
       } else {
-        final allowed = await AppUpdate.canInstall();
+        final allowed = await widget.canInstall();
         if (!mounted) return;
         if (!allowed) {
           setState(
@@ -212,7 +229,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           await AppUpdate.openInstallSettings();
           return;
         }
-        final file = await AppUpdate.download(
+        final file = await widget.download(
           release,
           onStatus: (progress) {
             if (!mounted) return;
@@ -231,7 +248,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           },
         );
         if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
-        await AppUpdate.install(file);
+        setState(() => _message = 'Installing update…');
+        await WidgetsBinding.instance.endOfFrame.timeout(
+          const Duration(milliseconds: 300),
+          onTimeout: () {},
+        );
+        if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+        await widget.install(file);
       }
       if (mounted && ModalRoute.isCurrentOf(context) == true) {
         Navigator.pop(context);
@@ -246,51 +269,63 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => TvBack(
-    child: Dialog(
-      child: SizedBox(
-        width: 520,
-        height: 230,
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Updates',
-                style: Theme.of(context).textTheme.headlineMedium,
-              ),
-              const SizedBox(height: 12),
-              Text(_message, maxLines: 2),
-              const Spacer(),
-              SizedBox(
-                height: 82,
-                child: TvRows(
-                  rows: [
-                    TvRow(
-                      id: 'update',
-                      count: !_busy && (_failed || _release != null) ? 2 : 1,
-                      itemBuilder: (_, i, node) => i == 0
-                          ? TvButton(
-                              label: 'Close',
-                              focusNode: node,
-                              onSelect: () => Navigator.maybePop(context),
-                            )
-                          : TvButton(
-                              label: _failed
-                                  ? 'Retry'
-                                  : _release!.canInstall
-                                  ? 'Update'
-                                  : 'View release',
-                              primary: true,
-                              focusNode: node,
-                              onSelect: _failed ? _check : _install,
-                            ),
-                    ),
-                  ],
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_busy,
+    child: TvBack(
+      enabled: !_busy,
+      child: Dialog(
+        child: SizedBox(
+          width: 520,
+          height: 230,
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Updates',
+                  style: Theme.of(context).textTheme.headlineMedium,
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                Text(_message, maxLines: 2),
+                const Spacer(),
+                SizedBox(
+                  height: 82,
+                  child: TvRows(
+                    rows: [
+                      TvRow(
+                        id: 'update',
+                        count: !_busy && (_failed || _release != null) ? 2 : 1,
+                        itemKey: (i) => _busy || i == 1 ? 'action' : 'close',
+                        itemBuilder: (_, i, node) => _busy
+                            ? TvButton(
+                                label: 'Please wait…',
+                                icon: Icons.hourglass_top_rounded,
+                                focusNode: node,
+                                onSelect: () {},
+                              )
+                            : i == 0
+                            ? TvButton(
+                                label: 'Close',
+                                focusNode: node,
+                                onSelect: () => Navigator.maybePop(context),
+                              )
+                            : TvButton(
+                                label: _failed
+                                    ? 'Retry'
+                                    : _release!.canInstall
+                                    ? 'Update'
+                                    : 'View release',
+                                primary: true,
+                                focusNode: node,
+                                onSelect: _failed ? _check : _install,
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

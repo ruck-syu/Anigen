@@ -14,7 +14,7 @@ class TvLibraryScreen extends StatelessWidget {
     return TvSectionPage(
       title: 'My List',
       child: ListenableBuilder(
-        listenable: library,
+        listenable: whileTvVisible(context, library),
         builder: (context, _) {
           final history = library.continueWatching;
           final saved = library.favourites;

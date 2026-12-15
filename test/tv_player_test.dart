@@ -18,12 +18,13 @@ class _Player extends PlatformPlayer {
   }
 
   final seeks = <Duration>[];
+  bool reportSeekPosition = true;
   int stops = 0;
 
   @override
   Future<void> seek(Duration duration) async {
     seeks.add(duration);
-    setPosition(duration);
+    if (reportSeekPosition) setPosition(duration);
   }
 
   void setPosition(Duration position) {
@@ -32,15 +33,27 @@ class _Player extends PlatformPlayer {
   }
 
   @override
-  Future<void> playOrPause() async {
-    state = state.copyWith(playing: !state.playing);
-    playingController.add(state.playing);
+  Future<void> playOrPause() async => setPlaying(!state.playing);
+
+  @override
+  Future<void> pause({bool synchronized = true}) async => setPlaying(false);
+
+  void setPlaying(bool playing) {
+    state = state.copyWith(playing: playing);
+    playingController.add(playing);
   }
 
   @override
   Future<void> stop() async {
     stops++;
   }
+}
+
+class _RouteObserver extends NavigatorObserver {
+  int pushes = 0;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => pushes++;
 }
 
 void main() {
@@ -96,11 +109,15 @@ void main() {
 
       await tester.sendKeyDownEvent(right);
       for (var repeat = 0; repeat < 4; repeat++) {
-        await tester.sendKeyRepeatEvent(right);
+        expect(await tester.sendKeyRepeatEvent(right), isTrue);
       }
-      await tester.sendKeyUpEvent(right);
+      expect(player.seeks, [const Duration(seconds: 30)]);
+      expect(await tester.sendKeyUpEvent(right), isTrue);
       await tester.pump();
-      expect(player.seeks.last, const Duration(seconds: 90));
+      expect(player.seeks, [
+        const Duration(seconds: 30),
+        const Duration(seconds: 90),
+      ]);
       expect(find.text('1:30 / 2:00'), findsOneWidget);
       expect(find.text('Play'), findsNothing);
 
@@ -108,6 +125,27 @@ void main() {
       expect(find.text('1:30 / 2:00'), findsNothing);
     },
   );
+
+  testWidgets('seek taps accumulate before the player reports a new position', (
+    tester,
+  ) async {
+    player.reportSeekPosition = false;
+    await openPlayer(tester);
+
+    for (var tap = 0; tap < 3; tap++) {
+      await tester.sendKeyEvent(right);
+    }
+    await tester.pump();
+    expect(player.seeks.last, const Duration(seconds: 70));
+    expect(find.text('1:10 / 2:00'), findsOneWidget);
+
+    await tester.sendKeyDownEvent(right);
+    await tester.sendKeyRepeatEvent(right);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(player.seeks.last, const Duration(seconds: 90));
+    await tester.sendKeyUpEvent(right);
+    await tester.pump(const Duration(seconds: 1));
+  });
 
   testWidgets(
     'Select reveals controls and then activates the focused play button',
@@ -147,20 +185,90 @@ void main() {
     await tester.sendKeyEvent(select);
     await tester.pumpAndSettle();
     expect(find.text('Off'), findsOneWidget);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
+    Future<void> pressAndroidBack() async {
+      const back = LogicalKeyboardKey.goBack;
+      const physicalBack = PhysicalKeyboardKey.escape;
+      expect(
+        await tester.sendKeyDownEvent(back, physicalKey: physicalBack),
+        isTrue,
+      );
+      expect(
+        await tester.sendKeyRepeatEvent(back, physicalKey: physicalBack),
+        isTrue,
+      );
+      await tester.pump();
+      final handled = await tester.sendKeyUpEvent(
+        back,
+        physicalKey: physicalBack,
+      );
+      if (!handled) {
+        await tester.binding.handlePopRoute();
+      }
+      await tester.pumpAndSettle();
+      expect(handled, isTrue);
+    }
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonB);
-    await tester.pumpAndSettle();
+    await pressAndroidBack();
+    expect(find.text('Off'), findsNothing);
+    expect(find.text('Play'), findsOneWidget);
+
+    await pressAndroidBack();
     expect(find.text('Play'), findsNothing);
     expect(find.byType(TvPlayerScreen), findsOneWidget);
     expect(player.stops, 0);
 
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await pressAndroidBack();
     expect(find.text('Home'), findsOneWidget);
     expect(player.stops, 1);
     expect(playback.isActive, isFalse);
+  });
+
+  testWidgets('backgrounding pauses and returning focuses Play', (
+    tester,
+  ) async {
+    player.setPlaying(true);
+    playback.skips = const [
+      SkipInterval('op', Duration(seconds: 35), Duration(seconds: 48)),
+    ];
+    await openPlayer(tester);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(player.state.playing, isFalse);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(player.state.playing, isFalse);
+    expect(find.text('Play'), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'Play or pause');
+  });
+
+  testWidgets('controls hide after idle playback and return focus to video', (
+    tester,
+  ) async {
+    await openPlayer(tester);
+    await tester.sendKeyEvent(select);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text('Play'), findsOneWidget);
+
+    await tester.sendKeyEvent(select);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 4));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Pause'), findsOneWidget);
+
+    await tester.sendKeyEvent(select);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text('Off'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Pause'), findsNothing);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'TV video');
   });
 
   testWidgets('an active skip takes focus and the scrubber accepts arrows', (
@@ -189,6 +297,60 @@ void main() {
     await tester.pump();
     expect(player.seeks.last, const Duration(seconds: 58));
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('entering a skip interval leaves focus on the scrubber', (
+    tester,
+  ) async {
+    playback.skips = const [
+      SkipInterval('op', Duration(seconds: 45), Duration(seconds: 55)),
+    ];
+    await openPlayer(tester);
+    await tester.sendKeyEvent(select);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+
+    player.setPosition(const Duration(seconds: 45));
+    await tester.pumpAndSettle();
+    expect(find.text('Skip intro'), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'Scrubber');
+  });
+
+  testWidgets('open pushes only one TV player route per navigator', (
+    tester,
+  ) async {
+    final navigator = GlobalKey<NavigatorState>();
+    final observer = _RouteObserver();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        navigatorObservers: [observer],
+        home: const SizedBox.shrink(),
+      ),
+    );
+    final context = navigator.currentContext!;
+
+    final first = TvPlayerScreen.open(context);
+    final duplicate = TvPlayerScreen.open(context);
+    expect(observer.pushes, 2);
+    await duplicate;
+
+    final cover = navigator.currentState!.push<void>(
+      MaterialPageRoute(builder: (_) => const SizedBox.shrink()),
+    );
+    final coveredDuplicate = TvPlayerScreen.open(context);
+    expect(observer.pushes, 3);
+    await coveredDuplicate;
+    navigator.currentState!.pop();
+    await cover;
+    navigator.currentState!.pop();
+    await first;
+
+    final next = TvPlayerScreen.open(context);
+    expect(observer.pushes, 4);
+    navigator.currentState!.pop();
+    await next;
   });
 
   testWidgets('the episodes panel starts near the current episode', (

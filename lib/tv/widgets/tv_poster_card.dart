@@ -15,6 +15,9 @@ class TvPosterCard extends StatelessWidget {
     this.banner,
   });
 
+  static const portraitRatio = .69;
+  static const landscapeRatio = 1.65;
+
   final LibraryTitle title;
   final FocusNode focusNode;
   final VoidCallback onSelect;
@@ -32,7 +35,7 @@ class TvPosterCard extends StatelessWidget {
       child: ClipRRect(
         borderRadius: TvStyle.radius,
         child: AspectRatio(
-          aspectRatio: landscape ? 1.65 : .69,
+          aspectRatio: landscape ? landscapeRatio : portraitRatio,
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -100,85 +103,21 @@ class TvPosterCard extends StatelessWidget {
   }
 }
 
-/// Rows keep all their focus stops mounted. Only subscribe to artwork near
-/// the viewport, so a full catalogue doesn't pin every decoded poster in RAM.
-class _PosterImage extends StatefulWidget {
+/// The list cache builds the next posters before they enter the viewport.
+/// Image resolves the resized provider immediately and reuses equal keys.
+class _PosterImage extends StatelessWidget {
   const _PosterImage({required this.url});
   final String url;
 
   @override
-  State<_PosterImage> createState() => _PosterImageState();
-}
-
-class _PosterImageState extends State<_PosterImage> {
-  final _positions = <ScrollPosition>[];
-  bool _visible = false;
-  bool _scheduled = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _detach();
-    for (final axis in Axis.values) {
-      final position = Scrollable.maybeOf(context, axis: axis)?.position;
-      if (position != null) {
-        _positions.add(position);
-        position.isScrollingNotifier.addListener(_check);
-      }
-    }
-    _check();
-  }
-
-  @override
-  void didUpdateWidget(_PosterImage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _check();
-  }
-
-  void _detach() {
-    for (final position in _positions) {
-      position.isScrollingNotifier.removeListener(_check);
-    }
-    _positions.clear();
-  }
-
-  @override
-  void dispose() {
-    _detach();
-    super.dispose();
-  }
-
-  void _check() {
-    // Check after a scroll settles, never on every animation frame.
-    if (_scheduled || _positions.any((p) => p.isScrollingNotifier.value)) {
-      return;
-    }
-    _scheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scheduled = false;
-      if (!mounted) return;
-      final box = context.findRenderObject()! as RenderBox;
-      final bounds = MatrixUtils.transformRect(
-        box.getTransformTo(null),
-        box.paintBounds,
-      );
-      final visible = bounds.overlaps(
-        (Offset.zero & MediaQuery.sizeOf(context)).inflate(160),
-      );
-      if (_visible != visible) setState(() => _visible = visible);
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
-    if (!_visible) return const SizedBox.expand();
     return LayoutBuilder(
       builder: (context, size) => Image(
         image: ResizeImage.resizeIfNeeded(
           (size.maxWidth * MediaQuery.devicePixelRatioOf(context) * 1.06)
               .ceil(),
           null,
-          CachedArtwork(widget.url),
+          CachedArtwork(url),
         ),
         fit: BoxFit.cover,
         alignment: const Alignment(0, -.55),

@@ -26,23 +26,32 @@ TvRow posterRow({
   id: id,
   title: heading,
   count: titles.length,
+  itemKey: (i) => titles[i].animeId ?? titles[i].anilistId ?? titles[i].key,
+  itemAspectRatio: history == null
+      ? TvPosterCard.portraitRatio
+      : TvPosterCard.landscapeRatio,
+  itemWidth: columns == null
+      ? (context) {
+          final width = (MediaQuery.sizeOf(context).height * .24).clamp(
+            120.0,
+            162.0,
+          );
+          return history == null ? width : width * 2;
+        }
+      : null,
   columns: columns,
   onFocused: onFocused,
   itemBuilder: (context, index, node) {
     final title = titles[index];
-    final width = (MediaQuery.sizeOf(context).height * .24).clamp(120.0, 162.0);
-    return SizedBox(
-      width: history == null ? width : width * 2,
-      child: TvPosterCard(
-        title: title,
-        history: history?[index],
-        banner: banner?.call(title),
-        focusNode: node,
-        onSelect: () {
-          onSelect?.call(title);
-          openTvTitle(context, title);
-        },
-      ),
+    return TvPosterCard(
+      title: title,
+      history: history?[index],
+      banner: banner?.call(title),
+      focusNode: node,
+      onSelect: () {
+        onSelect?.call(title);
+        openTvTitle(context, title);
+      },
     );
   },
 );

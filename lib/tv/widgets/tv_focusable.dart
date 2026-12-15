@@ -113,13 +113,15 @@ class _TvFocusableState extends State<TvFocusable> {
             curve: TvStyle.curve,
             decoration: BoxDecoration(
               borderRadius: widget.radius,
-              boxShadow: [
-                BoxShadow(
-                  color: _focused ? TvStyle.glow : Colors.transparent,
-                  blurRadius: 16,
-                  spreadRadius: 2,
-                ),
-              ],
+              boxShadow: _focused
+                  ? const [
+                      BoxShadow(
+                        color: TvStyle.glow,
+                        blurRadius: 16,
+                        spreadRadius: 2,
+                      ),
+                    ]
+                  : null,
             ),
             foregroundDecoration: BoxDecoration(
               borderRadius: widget.radius,

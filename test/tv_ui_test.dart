@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +23,8 @@ import 'package:anigen/tv/screens/tv_title_screen.dart';
 import 'package:anigen/tv/tv_theme.dart';
 import 'package:anigen/tv/widgets/tv_billboard.dart';
 import 'package:anigen/tv/widgets/tv_poster_card.dart';
+import 'package:anigen/tv/widgets/tv_row.dart';
+import 'package:anigen/widgets/cached_artwork.dart';
 
 const _right = LogicalKeyboardKey.arrowRight;
 const _left = LogicalKeyboardKey.arrowLeft;
@@ -304,6 +308,306 @@ void main() {
       },
     );
   }
+
+  testWidgets('shrinking the focused row clamps memory before Down and Up', (
+    tester,
+  ) async {
+    for (var i = 0; i < 4; i++) {
+      library.toggleFavourite(LibraryTitle(title: 'Saved $i', animeId: 's$i'));
+    }
+    final provider = _Catalogue()..gate.complete();
+    await _show(tester, const Size(960, 540), TvShell(provider: provider));
+    for (var i = 0; i < 3; i++) {
+      await _press(tester, _right);
+    }
+    expect(_focused, 'saved [3]');
+    library.toggleFavourite(library.favourites.last);
+    await tester.pump();
+    await _press(tester, _down);
+    expect(_focused, 'Airing Now [2]');
+    await _press(tester, _up);
+    expect(_focused, 'saved [2]');
+  });
+
+  testWidgets(
+    'hidden Home skips progress saves and restores a moved title by key',
+    (tester) async {
+      void watch(LibraryTitle title, String number) => library.updateProgress(
+        title,
+        number,
+        const Duration(minutes: 2),
+        const Duration(minutes: 24),
+      );
+      for (var i = 0; i < 12; i++) {
+        watch(LibraryTitle(title: 'Show $i', animeId: 's$i'), '1');
+      }
+      final provider = _Catalogue()..gate.complete();
+      await _show(tester, const Size(960, 540), TvShell(provider: provider));
+      for (var i = 0; i < 10; i++) {
+        await _press(tester, _right);
+      }
+      expect(_focused, 'history [10]');
+      final selected = library.continueWatching[10].title;
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      unawaited(
+        navigator.push<void>(
+          MaterialPageRoute(builder: (_) => const Scaffold()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final rows = find.byType(TvRows, skipOffstage: false);
+      final before = tester.widget<TvRows>(rows);
+      watch(selected, '2');
+      await tester.pump();
+      expect(tester.widget<TvRows>(rows), same(before));
+      expect(library.continueWatching.first.title.key, selected.key);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(_focused, 'history [0]');
+      final focused = tester
+          .widgetList<TvPosterCard>(find.byType(TvPosterCard))
+          .singleWhere((card) => card.focusNode.hasFocus);
+      expect(focused.title.key, selected.key);
+      expect(focused.history!.lastEpisode, '2');
+      expect(tester.getRect(find.byWidget(focused)).left, greaterThan(114));
+      await _press(tester, _down);
+      await _press(tester, _up);
+      expect(_focused, 'history [0]');
+    },
+  );
+
+  testWidgets('Home builds a window of cards and only focused cards glow', (
+    tester,
+  ) async {
+    final provider = _Catalogue()..gate.complete();
+    await _show(tester, const Size(960, 540), TvShell(provider: provider));
+    final cards = find.byType(TvPosterCard);
+    expect(cards.evaluate().length, lessThan(6 * 12));
+    expect(find.text('Airing 11'), findsNothing);
+    await _press(tester, _right);
+    for (final card in tester.widgetList<TvPosterCard>(cards)) {
+      final container = tester.widget<AnimatedContainer>(
+        find.descendant(
+          of: find.byWidget(card),
+          matching: find.byType(AnimatedContainer),
+        ),
+      );
+      final decoration = container.decoration! as BoxDecoration;
+      expect(
+        decoration.boxShadow,
+        card.focusNode.hasFocus ? isNotEmpty : isNull,
+      );
+    }
+  });
+
+  testWidgets(
+    'an offscreen episode stays selected across a playback range boundary',
+    (tester) async {
+      library.updateProgress(
+        _title,
+        '50',
+        const Duration(minutes: 2),
+        const Duration(minutes: 24),
+      );
+      await _show(
+        tester,
+        const Size(960, 540),
+        TvTitleScreen(title: _title, anime: _Episodes()),
+      );
+      expect(find.text('Episode 50'), findsNothing);
+      await _press(tester, _down);
+      await _press(tester, _down);
+      expect(_focused, 'episodes-0 [49]');
+      expect(tester.getBottomLeft(find.text('Episode 50')).dy, lessThan(513));
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      unawaited(
+        navigator.push<void>(
+          MaterialPageRoute(builder: (_) => const Scaffold()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      library.updateProgress(
+        _title,
+        '51',
+        const Duration(minutes: 2),
+        const Duration(minutes: 24),
+      );
+      await tester.pump();
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(_focused, 'episodes-0 [49]');
+      expect(find.text('Episode 50'), findsOneWidget);
+      expect(
+        find.text('Episode 51 · 22:00 left', skipOffstage: false),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'search arrows edit text and only leave the editor at its edges',
+    (tester) async {
+      final provider = _Catalogue()..gate.complete();
+      await _show(tester, const Size(960, 540), TvShell(provider: provider));
+      for (final key in [_left, _down, _right, _ok]) {
+        await _press(tester, key);
+      }
+      tester.testTextInput.enterText('a🌊b');
+      await tester.pump();
+      final field = tester.widget<TextField>(find.byType(TextField));
+      final controller = field.controller!;
+      await _press(tester, _left);
+      expect(controller.selection.extentOffset, 3);
+      await _press(tester, _left);
+      expect(controller.selection.extentOffset, 1);
+      await _press(tester, _right);
+      expect(controller.selection.extentOffset, 3);
+      expect(field.focusNode!.hasFocus, isTrue);
+      await _press(tester, _right);
+      await _press(tester, _right);
+      expect(_focused, 'search [0]');
+      await _press(tester, _ok);
+      controller.selection = const TextSelection.collapsed(offset: 0);
+      await _press(tester, _left);
+      expect(_focused, 'Search');
+    },
+  );
+
+  testWidgets(
+    'the update cannot be dismissed during download or installation',
+    (tester) async {
+      final download = Completer<File>();
+      final install = Completer<void>();
+      var installs = 0;
+      await _show(tester, const Size(960, 540), const Scaffold());
+      final context = tester.element(find.byType(Scaffold));
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (_) => TvUpdateDialog(
+            loadLatest: () async => const AppRelease(
+              version: '99.0.0',
+              name: 'Latest',
+              notes: '',
+              pageUrl: 'https://example.com',
+              downloadUrl: 'https://example.com/update.apk',
+            ),
+            canInstall: () async => true,
+            download: (_, {onStatus}) {
+              onStatus!(
+                const UpdateDownloadProgress(
+                  stage: UpdateDownloadStage.downloading,
+                  receivedBytes: 1,
+                  totalBytes: 2,
+                ),
+              );
+              return download.future;
+            },
+            install: (_) {
+              installs++;
+              return install.future;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _press(tester, _right);
+      await _press(tester, _ok);
+      expect(find.text('Downloading 50%'), findsOneWidget);
+      expect(find.text('Close'), findsNothing);
+      for (final key in [_left, _right, _back, _ok]) {
+        await _press(tester, key);
+        expect(_focused, 'update [0]');
+      }
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Please wait…'), findsOneWidget);
+      download.complete(File('test.apk'));
+      await tester.pumpAndSettle();
+      expect(installs, 1);
+      expect(find.text('Installing update…'), findsOneWidget);
+      await _press(tester, _back);
+      expect(_focused, 'update [0]');
+      install.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'billboard and scrolling posters decode at their display widths',
+    (tester) async {
+      const url = 'https://example.com/cover.jpg';
+      const title = LibraryTitle(title: 'Voyage', image: url);
+      const banner = ResizeImage(CachedArtwork(url), width: 1920);
+      const poster = ResizeImage(CachedArtwork(url), width: 212);
+      for (final provider in [banner, poster]) {
+        final key = await provider.obtainKey(ImageConfiguration.empty);
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder);
+        final picture = recorder.endRecording();
+        final image = picture.toImageSync(2, 2);
+        picture.dispose();
+        imageCache.putIfAbsent(
+          key,
+          () => OneFrameImageStreamCompleter(
+            Future.value(ImageInfo(image: image)),
+          ),
+        );
+        addTearDown(() => imageCache.evict(key));
+      }
+      final controller = ScrollController();
+      final node = FocusNode();
+      addTearDown(controller.dispose);
+      addTearDown(node.dispose);
+      await _show(
+        tester,
+        const Size(960, 540),
+        Scaffold(
+          body: Column(
+            children: [
+              const SizedBox(height: 216, child: TvBillboard(title: title)),
+              SizedBox(
+                height: 150,
+                child: ListView.builder(
+                  controller: controller,
+                  scrollDirection: Axis.horizontal,
+                  itemExtent: 100,
+                  itemCount: 30,
+                  itemBuilder: (_, index) => index == 15
+                      ? Center(
+                          child: TvPosterCard(
+                            title: title,
+                            focusNode: node,
+                            onSelect: () {},
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(tester.widget<Image>(find.byType(Image)).image, banner);
+      unawaited(
+        controller.animateTo(
+          1400,
+          duration: const Duration(seconds: 1),
+          curve: Curves.linear,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(controller.position.isScrollingNotifier.value, isTrue);
+      final image = find.descendant(
+        of: find.byType(TvPosterCard),
+        matching: find.byType(Image),
+      );
+      expect(tester.widget<Image>(image).image, poster);
+      await tester.pumpAndSettle();
+    },
+  );
 
   testWidgets('Retry replaces the offline state with the first card', (
     tester,

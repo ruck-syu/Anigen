@@ -24,11 +24,21 @@ class TvPlayerScreen extends StatefulWidget {
   final PlaybackController? playback;
   final Widget? videoSurface;
 
+  static final _openPlayers = <NavigatorState>{};
+
   /// Shows the active playback session and closes it when leaving the player.
-  static Future<void> open(BuildContext context) => Navigator.of(
-    context,
-    rootNavigator: true,
-  ).push<void>(MaterialPageRoute(builder: (_) => const TvPlayerScreen._()));
+  static Future<void> open(BuildContext context) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    if (!_openPlayers.add(navigator)) return;
+    try {
+      final route = MaterialPageRoute<void>(
+        builder: (_) => const TvPlayerScreen._(),
+      );
+      await navigator.push(route);
+    } finally {
+      _openPlayers.remove(navigator);
+    }
+  }
 
   @override
   State<TvPlayerScreen> createState() => _TvPlayerScreenState();
@@ -42,8 +52,11 @@ typedef _Choice = ({
   Future<void> Function() select,
 });
 
-class _TvPlayerScreenState extends State<TvPlayerScreen> {
+class _TvPlayerScreenState extends State<TvPlayerScreen>
+    with WidgetsBindingObserver {
   static const _upNextWindow = Duration(seconds: 15);
+  static const _controlsTimeout = Duration(seconds: 5);
+  static const _seekInterval = Duration(milliseconds: 200);
   final _library = LibraryStore.instance;
   late final _playback = widget.playback ?? PlaybackController.instance;
   late final _player = _playback.player;
@@ -53,8 +66,14 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
   final _scrubber = FocusNode(debugLabel: 'Scrubber');
   final _skip = FocusNode(debugLabel: 'Skip');
   final _retry = FocusNode(debugLabel: 'Retry');
+  final _controlsFocus = FocusNode(debugLabel: 'Playback controls');
   final _subscriptions = <StreamSubscription<dynamic>>[];
+  // A non-null direction identifies a key press that started a seek.
+  final _handledKeys = <PhysicalKeyboardKey, int?>{};
   bool _controls = false;
+  bool _backgrounded = false;
+  bool _restoreControls = false;
+  Timer? _controlsTimer;
   _Panel? _panel;
   FocusNode? _panelReturnFocus;
   String? _episodeId;
@@ -62,6 +81,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
   bool _wasLoading = false;
   SkipInterval? _activeSkip;
   Duration? _seekTarget;
+  Duration? _pendingSeek;
+  Timer? _seekDispatchTimer;
   Timer? _seekPreviewTimer;
   int _seekRepeats = 0;
   int? _positionSecond;
@@ -88,25 +109,57 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
       _subscriptions.add(stream.listen((_) => _onPlaybackChanged()));
     }
     if (_lastError != null) _focusAfterBuild(_retry);
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    final lifecycle = binding.lifecycleState;
+    if (lifecycle != null) didChangeAppLifecycleState(lifecycle);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (_backgrounded) unawaited(_playback.setAppBackgrounded(false));
     _playback.removeListener(_onPlaybackChanged);
     _library.removeListener(_onPlaybackChanged);
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
-    _seekPreviewTimer?.cancel();
-    for (final node in [_surface, _play, _scrubber, _skip, _retry]) {
+    _controlsTimer?.cancel();
+    _clearSeek();
+    for (final node in [
+      _surface,
+      _play,
+      _scrubber,
+      _skip,
+      _retry,
+      _controlsFocus,
+    ]) {
       node.dispose();
     }
     super.dispose();
   }
 
-  void _focusAfterBuild(FocusNode node) {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      if (_backgrounded) return;
+      _backgrounded = true;
+      _updateControlsTimer();
+      unawaited(_playback.setAppBackgrounded(true));
+    } else if (state == AppLifecycleState.resumed && _backgrounded) {
+      _backgrounded = false;
+      unawaited(_playback.setAppBackgrounded(false));
+      _restoreControls = true;
+      _onPlaybackChanged();
+    }
+  }
+
+  void _focusAfterBuild(FocusNode node, {bool Function()? when}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && node.context != null) node.requestFocus();
+      if (mounted && node.context != null && (when?.call() ?? true)) {
+        node.requestFocus();
+      }
     });
   }
 
@@ -130,17 +183,27 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
     if (episodeId != _episodeId || error != _lastError) {
       _controls = false;
       _panel = null;
-      _seekPreviewTimer?.cancel();
-      _seekTarget = null;
+      _panelReturnFocus = null;
+      _clearSeek();
       _focusAfterBuild(error == null ? _surface : _retry);
     } else if (loading && !_wasLoading) {
+      _clearSeek();
       _focusAfterBuild(_surface);
     } else if (_controls && _panel == null && _ready) {
-      if (skip != null && skip != _activeSkip) {
-        _focusAfterBuild(_skip);
+      if (skip != null && skip != _activeSkip && _canFocusSkip) {
+        _focusAfterBuild(_skip, when: () => _panel == null && _canFocusSkip);
       } else if (_wasLoading || (skip == null && _skip.hasFocus)) {
         _focusAfterBuild(_play);
       }
+    }
+    if (_restoreControls && !_backgrounded && _ready) {
+      _controls = true;
+      _panel = null;
+      _panelReturnFocus = null;
+      _restoreControls = false;
+      _focusAfterBuild(_play);
+    } else if (error != null) {
+      _restoreControls = false;
     }
     setState(() {
       _episodeId = episodeId;
@@ -148,31 +211,64 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
       _wasLoading = loading;
       _activeSkip = skip;
     });
+    _updateControlsTimer();
+  }
+
+  bool get _canFocusSkip => _play.hasFocus || !_controlsFocus.hasFocus;
+
+  bool get _canAutoHide =>
+      _controls &&
+      _panel == null &&
+      !_backgrounded &&
+      _ready &&
+      _state.playing &&
+      !_state.buffering;
+
+  void _updateControlsTimer({bool reset = false}) {
+    final canAutoHide = _canAutoHide;
+    if (reset || !canAutoHide) {
+      _controlsTimer?.cancel();
+      _controlsTimer = null;
+    }
+    if (canAutoHide) {
+      _controlsTimer ??= Timer(_controlsTimeout, () {
+        _controlsTimer = null;
+        if (mounted && _canAutoHide) _hideControls();
+      });
+    }
   }
 
   void _showControls() {
     if (!_ready) return;
     setState(() => _controls = true);
     _focusAfterBuild(_activeSkip == null ? _play : _skip);
+    _updateControlsTimer();
+  }
+
+  void _hideControls() {
+    setState(() => _controls = false);
+    _surface.requestFocus();
+    _updateControlsTimer();
   }
 
   void _openPanel(_Panel panel) {
     _panelReturnFocus = FocusManager.instance.primaryFocus;
     setState(() => _panel = panel);
+    _updateControlsTimer();
   }
 
   void _closePanel() {
     setState(() => _panel = null);
     _focusAfterBuild(_panelReturnFocus ?? _play);
     _panelReturnFocus = null;
+    _updateControlsTimer();
   }
 
   void _back() {
     if (_panel != null) {
       _closePanel();
     } else if (_controls) {
-      setState(() => _controls = false);
-      _surface.requestFocus();
+      _hideControls();
     } else {
       Navigator.of(context).pop();
     }
@@ -182,7 +278,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
     if (!_ready || _state.duration <= Duration.zero) return;
     _seekRepeats = repeat ? _seekRepeats + 1 : 0;
     final multiplier = 1 + (_seekRepeats ~/ 4).clamp(0, 3);
-    final from = repeat ? _seekTarget ?? _state.position : _state.position;
+    final from = _seekTarget ?? _state.position;
     final delta = Duration(
       seconds: direction * _library.seekSeconds * multiplier,
     );
@@ -193,28 +289,85 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
     final target = Duration(milliseconds: millis);
     _seekPreviewTimer?.cancel();
     setState(() => _seekTarget = target);
+    _pendingSeek = target;
+    if (_seekDispatchTimer == null) _flushSeek();
     _seekPreviewTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      _flushSeek();
       setState(() => _seekTarget = null);
+    });
+  }
+
+  void _flushSeek() {
+    final target = _pendingSeek;
+    if (target == null || !_ready) return;
+    _pendingSeek = null;
+    _seekDispatchTimer?.cancel();
+    _seekDispatchTimer = Timer(_seekInterval, () {
+      _seekDispatchTimer = null;
+      if (mounted) _flushSeek();
     });
     unawaited(_player.seek(target));
   }
 
+  void _clearSeek() {
+    _seekDispatchTimer?.cancel();
+    _seekDispatchTimer = null;
+    _seekPreviewTimer?.cancel();
+    _pendingSeek = null;
+    _seekTarget = null;
+  }
+
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    _updateControlsTimer(reset: true);
     final key = event.logicalKey;
-    final repeat = event is KeyRepeatEvent;
+    final physicalKey = event.physicalKey;
+    if (event is KeyUpEvent || event is KeyRepeatEvent) {
+      if (!_handledKeys.containsKey(physicalKey)) return KeyEventResult.ignored;
+      final direction = _handledKeys[physicalKey];
+      if (event is KeyUpEvent) {
+        _handledKeys.remove(physicalKey);
+        if (direction != null) _flushSeek();
+        // Keep the route focused through key-up so Android cannot redispatch it.
+        if (_isBackKey(key) && !event.synthesized) _back();
+      } else if (direction != null) {
+        _seek(direction, repeat: true);
+      }
+      return KeyEventResult.handled;
+    }
+
+    final canSeekWithArrows =
+        _panel == null && (!_controls || _scrubber.hasFocus);
+    final direction = switch (key) {
+      LogicalKeyboardKey.mediaFastForward => 1,
+      LogicalKeyboardKey.mediaRewind => -1,
+      LogicalKeyboardKey.arrowRight when canSeekWithArrows => 1,
+      LogicalKeyboardKey.arrowLeft when canSeekWithArrows => -1,
+      _ => null,
+    };
+    if (direction != null) {
+      _seek(direction, repeat: false);
+    } else if (!_handleKeyDown(key)) {
+      return KeyEventResult.ignored;
+    }
+    _handledKeys[physicalKey] = direction;
+    return KeyEventResult.handled;
+  }
+
+  bool _isBackKey(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.escape ||
+      key == LogicalKeyboardKey.goBack ||
+      key == LogicalKeyboardKey.gameButtonB;
+
+  bool _handleKeyDown(LogicalKeyboardKey key) {
+    if (_isBackKey(key)) return true;
     switch (key) {
-      case LogicalKeyboardKey.escape:
-      case LogicalKeyboardKey.goBack:
-      case LogicalKeyboardKey.gameButtonB:
-        if (!repeat) _back();
-        return KeyEventResult.handled;
       case LogicalKeyboardKey.mediaPlayPause:
       case LogicalKeyboardKey.mediaPlay:
       case LogicalKeyboardKey.mediaPause:
       case LogicalKeyboardKey.mediaTrackNext:
       case LogicalKeyboardKey.mediaTrackPrevious:
-        if (!repeat && _ready) {
+        if (_ready) {
           unawaited(switch (key) {
             LogicalKeyboardKey.mediaPlay => _player.play(),
             LogicalKeyboardKey.mediaPause => _player.pause(),
@@ -223,20 +376,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
             _ => _player.playOrPause(),
           });
         }
-        return KeyEventResult.handled;
-      case LogicalKeyboardKey.mediaFastForward:
-      case LogicalKeyboardKey.mediaRewind:
-        _seek(
-          key == LogicalKeyboardKey.mediaFastForward ? 1 : -1,
-          repeat: repeat,
-        );
-        return KeyEventResult.handled;
-      case LogicalKeyboardKey.arrowLeft:
-      case LogicalKeyboardKey.arrowRight:
-        if (_panel == null && (!_controls || _scrubber.hasFocus)) {
-          _seek(key == LogicalKeyboardKey.arrowRight ? 1 : -1, repeat: repeat);
-          return KeyEventResult.handled;
-        }
+        return true;
       case LogicalKeyboardKey.arrowUp:
       case LogicalKeyboardKey.arrowDown:
       case LogicalKeyboardKey.select:
@@ -246,11 +386,11 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
       case LogicalKeyboardKey.contextMenu:
       case LogicalKeyboardKey.info:
         if (_ready && !_controls) {
-          if (!repeat) _showControls();
-          return KeyEventResult.handled;
+          _showControls();
+          return true;
         }
     }
-    return KeyEventResult.ignored;
+    return false;
   }
 
   @override
@@ -316,7 +456,11 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
                     if (showControls)
                       ExcludeFocus(
                         excluding: _panel != null,
-                        child: _buildControls(),
+                        child: Focus(
+                          focusNode: _controlsFocus,
+                          canRequestFocus: false,
+                          child: _buildControls(),
+                        ),
                       )
                     else if (_seekTarget case final target?)
                       Align(
@@ -471,8 +615,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
               icon: Icons.fast_forward_rounded,
               focusNode: _skip,
               onSelect: () {
-                _seekPreviewTimer?.cancel();
-                setState(() => _seekTarget = null);
+                setState(_clearSeek);
                 unawaited(_player.seek(skip.end));
               },
             ),

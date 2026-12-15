@@ -29,6 +29,7 @@ class TvBillboard extends StatelessWidget {
           banner: details?.banner,
           cover: details?.image ?? title.image,
           wide: true,
+          resizeToWidth: true,
         ),
         const DecoratedBox(
           decoration: BoxDecoration(

@@ -10,23 +10,29 @@ import 'package:anigen/services/library_store.dart';
 import 'package:anigen/services/title_session.dart';
 
 class _AnimeProvider extends AnimeProvider {
-  _AnimeProvider(this.fetch, {this.results = const []});
+  _AnimeProvider(this.fetch, {this.results = const [], this.searchFor});
 
   final Future<List<Episode>> Function(String) fetch;
   final List<Anime> results;
+  final Future<List<Anime>> Function(String)? searchFor;
 
   @override
   Future<List<Episode>> getEpisodes(String animeId, {String? status}) =>
       fetch(animeId);
 
   @override
-  Future<List<Anime>> search(String query) async => results;
+  Future<List<Anime>> search(String query) async =>
+      searchFor == null ? results : searchFor!(query);
 }
 
 class _AniListProvider extends AniListProvider {
+  _AniListProvider({this.sourceMalId = 57001});
+
+  final int sourceMalId;
+
   @override
   Future<AniListMedia?> getMedia({int? id, int? malId}) async =>
-      const AniListMedia(id: 17001, malId: 57001, title: 'Matched title');
+      AniListMedia(id: 17001, malId: sourceMalId, title: 'Matched title');
 
   @override
   Future<List<AniListMedia>> getSeasons(int id) async => const [];
@@ -103,8 +109,11 @@ void main() {
     expect(session.info?.title, 'Matched title');
     expect(session.title.animeId, 'match');
     expect(session.episodes!.single.number, '1');
+    var notifications = 0;
+    session.addListener(() => notifications++);
     expect(await session.searchSources(), [matched, alternative]);
     expect(session.sources, [matched, alternative]);
+    expect(notifications, 0);
 
     await session.setSource(alternative);
     expect(session.currentSource?.animeId, 'picked');
@@ -136,4 +145,45 @@ void main() {
     expect(session.episodes!.single.number, '2');
     expect(session.sourceError, isNull);
   });
+
+  for (final dispose in [false, true]) {
+    test(
+      'stops searching when ${dispose ? 'disposed' : 'superseded'}',
+      () async {
+        final pendingSearch = Completer<List<Anime>>();
+        final searchStarted = Completer<void>();
+        final searches = <String>[];
+        final episodeRequests = <String>[];
+        final session = TitleSession(
+          title: const LibraryTitle(title: 'Original title', anilistId: 17001),
+          anilist: _AniListProvider(sourceMalId: dispose ? 58002 : 58001),
+          anime: _AnimeProvider(
+            (id) async {
+              episodeRequests.add(id);
+              return [_episode(1)];
+            },
+            searchFor: (query) {
+              searches.add(query);
+              if (!searchStarted.isCompleted) searchStarted.complete();
+              return pendingSearch.future;
+            },
+          ),
+        );
+        if (!dispose) addTearDown(session.dispose);
+
+        final initial = session.load();
+        await searchStarted.future;
+        if (dispose) {
+          session.dispose();
+        } else {
+          await session.setSource(Anime(title: 'New source', url: 'new'));
+        }
+        pendingSearch.complete([]);
+        await initial;
+
+        expect(searches, ['Matched title']);
+        expect(episodeRequests, [if (!dispose) 'new']);
+      },
+    );
+  }
 }

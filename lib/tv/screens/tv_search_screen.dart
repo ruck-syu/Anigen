@@ -115,20 +115,47 @@ class _TvSearchScreenState extends State<TvSearchScreen> {
         _editor.requestFocus();
       }
     },
-    child: TextField(
-      controller: _controller,
-      focusNode: _editor,
-      textInputAction: TextInputAction.search,
-      style: TvStyle.label,
-      maxLines: 1,
-      decoration: const InputDecoration(
-        hintText: 'Search anime',
-        prefixIcon: Icon(Icons.search_rounded, size: 26),
-        contentPadding: EdgeInsets.symmetric(vertical: 18),
+    child: Focus(
+      canRequestFocus: false,
+      onKeyEvent: (_, event) {
+        final key = event.logicalKey;
+        final right = key == LogicalKeyboardKey.arrowRight;
+        if (event is KeyUpEvent ||
+            (!right && key != LogicalKeyboardKey.arrowLeft)) {
+          return KeyEventResult.ignored;
+        }
+        final selection = _controller.selection;
+        if (selection.isCollapsed &&
+            selection.extentOffset == (right ? _controller.text.length : 0)) {
+          if (!right) return KeyEventResult.ignored; // Let the rail take focus.
+          node.requestFocus();
+        } else {
+          // Use Flutter's character boundaries, including multi-code-unit emoji.
+          Actions.invoke(
+            _editor.context!,
+            ExtendSelectionByCharacterIntent(
+              forward: right,
+              collapseSelection: !HardwareKeyboard.instance.isShiftPressed,
+            ),
+          );
+        }
+        return KeyEventResult.handled;
+      },
+      child: TextField(
+        controller: _controller,
+        focusNode: _editor,
+        textInputAction: TextInputAction.search,
+        style: TvStyle.label,
+        maxLines: 1,
+        decoration: const InputDecoration(
+          hintText: 'Search anime',
+          prefixIcon: Icon(Icons.search_rounded, size: 26),
+          contentPadding: EdgeInsets.symmetric(vertical: 18),
+        ),
+        onChanged: _changed,
+        onEditingComplete: node.requestFocus,
+        onSubmitted: (value) => _changed(value, submit: true),
       ),
-      onChanged: _changed,
-      onEditingComplete: node.requestFocus,
-      onSubmitted: (value) => _changed(value, submit: true),
     ),
   );
 
@@ -152,6 +179,7 @@ class _TvSearchScreenState extends State<TvSearchScreen> {
                   id: 'recent',
                   title: 'Recent searches',
                   count: _recent.length,
+                  itemKey: (i) => _recent[i].anilistId ?? _recent[i].key,
                   itemBuilder: (context, i, node) => TvChip(
                     label: _recent[i].title,
                     focusNode: node,

@@ -102,6 +102,8 @@ class PlaybackController extends ChangeNotifier {
 
   // Bumped on every load so late responses for an old episode are dropped
   int _request = 0;
+  bool _appBackgrounded = false;
+  int? _backgroundedRequest;
   DateTime _lastSave = DateTime.fromMillisecondsSinceEpoch(0);
   final _autoSkipped = <String>{};
 
@@ -354,6 +356,7 @@ class PlaybackController extends ChangeNotifier {
     _pausedAudioTimer?.cancel();
     final title = this.title!;
     final request = ++_request;
+    if (_appBackgrounded) _backgroundedRequest = request;
     _audio = LibraryStore.instance.preferredAudio;
     _audioReload = audioReload;
     if (audioReload == null) availableAudio = const ['sub'];
@@ -444,8 +447,14 @@ class PlaybackController extends ChangeNotifier {
       if (subtitle != null) _loadSubtitle(subtitle!, stream, request);
       await player.setRate(rate);
       if (request != _request) return;
-      if (audioReload?.playing ?? true) await player.play();
-      if (request != _request) return;
+      if (_backgroundedRequest != request && (audioReload?.playing ?? true)) {
+        await player.play();
+        if (request != _request) return;
+        if (_backgroundedRequest == request && player.state.playing) {
+          await player.pause();
+          if (request != _request) return;
+        }
+      }
 
       _audioReload = null;
       isLoading = false;
@@ -740,6 +749,15 @@ class PlaybackController extends ChangeNotifier {
   void minimize() {
     isExpanded = false;
     notifyListeners();
+  }
+
+  /// Pauses TV playback and holds any loading episode until Play is pressed.
+  Future<void> setAppBackgrounded(bool backgrounded) async {
+    _appBackgrounded = backgrounded;
+    if (!backgrounded) return;
+    _backgroundedRequest = _request;
+    final player = _player;
+    if (player != null && player.state.playing) await player.pause();
   }
 
   Future<void> close() async {

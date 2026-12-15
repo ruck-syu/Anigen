@@ -185,7 +185,7 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
             right: TvStyle.horizontal - TvStyle.gutter,
           ),
           child: ListenableBuilder(
-            listenable: _library,
+            listenable: whileTvVisible(context, _library),
             builder: (_, _) => TvRows(rows: _rows()),
           ),
         ),

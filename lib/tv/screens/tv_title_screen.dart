@@ -165,11 +165,14 @@ class _TvTitleScreenState extends State<TvTitleScreen> {
   Widget build(BuildContext context) => TvBack(
     child: Scaffold(
       body: ListenableBuilder(
-        listenable: _session,
+        listenable: whileTvVisible(context, _session),
         builder: (context, _) {
           final episodes = _session.episodes ?? const <Episode>[];
           final size = _session.episodeRangeSize;
-          final range = _range ?? _session.resumeRangeIndex;
+          // Playback may advance the resume episode into the next range.
+          // Keep the picker on the tile the viewer left until they change it.
+          if (episodes.isNotEmpty) _range ??= _session.resumeRangeIndex;
+          final range = _range ?? 0;
           final start = range * size;
           final current = episodes.skip(start).take(size).toList();
           final resume = _session.resumeEpisode;
@@ -241,6 +244,7 @@ class _TvTitleScreenState extends State<TvTitleScreen> {
                         id: 'episodes-$range',
                         title: 'Episodes',
                         count: current.length,
+                        itemHeight: 56,
                         columns: MediaQuery.sizeOf(context).width >= 1200
                             ? 6
                             : 4,

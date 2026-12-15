@@ -365,6 +365,27 @@ void main() {
     }
 
     test(
+      'an episode loading when TV leaves remains paused on return',
+      () async {
+        final stream = Completer<Map<String, String>>();
+        final original = streamFor;
+        streamFor = (number, audio) =>
+            number == '1' ? stream.future : original(number, audio);
+
+        final loading = play();
+        await playback.setAppBackgrounded(true);
+        await playback.setAppBackgrounded(false);
+        stream.complete({'url': 'https://cdn.test/paused.m3u8'});
+        await loading;
+
+        expect(playback.isLoading, isFalse);
+        expect(native.state.playing, isFalse);
+        await playback.playNext();
+        expect(native.state.playing, isTrue);
+      },
+    );
+
+    test(
       'warms skips at 75 seconds and reuses an in-flight prefetch',
       () async {
         final pending = Completer<Map<String, String>>();

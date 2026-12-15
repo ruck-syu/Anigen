@@ -178,12 +178,14 @@ class TitleSession extends ChangeNotifier {
     _episodes = null;
     if (_manualSource != null) _source = _manualSource;
     notifyListeners();
+    if (!_isCurrentSourceRequest(request)) return;
     try {
       final malId = title.malId;
       final picked =
           _manualSource ?? (malId == null ? null : _library.sourceFor(malId));
       final remembered = _original.animeId != null ? _original : null;
-      var source = picked ?? remembered ?? await _findSource();
+      var source = picked ?? remembered ?? await _findSource(request);
+      if (!_isCurrentSourceRequest(request)) return;
       if (source == null) {
         throw Exception(
           "couldn't find a stream for this show, try changing the source",
@@ -193,7 +195,7 @@ class TitleSession extends ChangeNotifier {
         source.animeId!,
         status: _info?.status,
       );
-      if (_disposed || request != _sourceRequest) return;
+      if (!_isCurrentSourceRequest(request)) return;
 
       // Older matches made on title alone may point to another season.
       final expected = _info?.episodes;
@@ -202,12 +204,14 @@ class TitleSession extends ChangeNotifier {
           expected != null &&
           !(_info?.isAiring ?? false) &&
           (episodes.length - expected).abs() > 1) {
-        final found = await _findSource();
+        final found = await _findSource(request);
+        if (!_isCurrentSourceRequest(request)) return;
         if (found != null && found.animeId != source.animeId) {
           final foundEpisodes = await _anime.getEpisodes(
             found.animeId!,
             status: _info?.status,
           );
+          if (!_isCurrentSourceRequest(request)) return;
           if ((foundEpisodes.length - expected).abs() <
               (episodes.length - expected).abs()) {
             source = found;
@@ -215,8 +219,6 @@ class TitleSession extends ChangeNotifier {
           }
         }
       }
-      if (_disposed || request != _sourceRequest) return;
-
       final ordered = episodes.indexed.toList()
         ..sort((a, b) {
           final first = num.tryParse(a.$2.number) ?? double.infinity;
@@ -227,17 +229,20 @@ class TitleSession extends ChangeNotifier {
       _source = source;
       _episodes = List.unmodifiable(ordered.map((entry) => entry.$2));
       notifyListeners();
-      if (autoplay && !_disposed && request == _sourceRequest) {
+      if (autoplay && _isCurrentSourceRequest(request)) {
         unawaited(play());
       }
     } catch (e) {
-      if (_disposed || request != _sourceRequest) return;
+      if (!_isCurrentSourceRequest(request)) return;
       _sourceError = e.toString().replaceFirst('Exception: ', '');
       notifyListeners();
     }
   }
 
-  Future<LibraryTitle?> _findSource() async {
+  bool _isCurrentSourceRequest(int request) =>
+      !_disposed && request == _sourceRequest;
+
+  Future<LibraryTitle?> _findSource(int request) async {
     final info = _info;
     final names = {
       if (info != null) info.title,
@@ -252,7 +257,9 @@ class TitleSession extends ChangeNotifier {
     );
     ({Anime anime, double score})? best;
     for (final name in names) {
-      final match = matcher.best(await _anime.search(name));
+      final results = await _anime.search(name);
+      if (!_isCurrentSourceRequest(request)) return null;
+      final match = matcher.best(results);
       if (match != null && (best == null || match.score > best.score)) {
         best = match;
       }
@@ -275,7 +282,6 @@ class TitleSession extends ChangeNotifier {
     );
     if (!_disposed && request == _searchRequest) {
       _sources = sources;
-      notifyListeners();
     }
     return sources;
   }
