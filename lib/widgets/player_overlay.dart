@@ -1,9 +1,9 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 import 'dart:io' show Platform;
 import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart' show AudioTrack, VideoTrack;
+import 'package:media_kit/media_kit.dart' show VideoTrack;
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:anigen/models/anime.dart';
 import 'package:anigen/screens/title_screen.dart';
@@ -599,7 +599,6 @@ class _PlayerVideoState extends State<_PlayerVideo> {
       const MaterialDesktopFullscreenButton(),
     ];
     final desktopTheme = MaterialDesktopVideoControlsThemeData(
-      playAndPauseOnTap: Platform.isMacOS || Platform.isWindows,
       keyboardShortcuts: const {},
       seekBarPositionColor: Theme.of(context).colorScheme.primary,
       seekBarThumbColor: Theme.of(context).colorScheme.primary,
@@ -657,11 +656,19 @@ class _PlayerVideoState extends State<_PlayerVideo> {
 
   Widget _controls(VideoState state) {
     if (!mounted || !widget.expanded) return const SizedBox.shrink();
-    final controls = Stack(
-      children: [AdaptiveVideoControls(state), const _SkipButtons()],
-    );
     return Builder(
       builder: (context) {
+        final platform = Theme.of(context).platform;
+        final controls = Stack(
+          children: [
+            if (platform == TargetPlatform.macOS ||
+                platform == TargetPlatform.windows)
+              DesktopPlayerControls(video: state)
+            else
+              AdaptiveVideoControls(state),
+            const _SkipButtons(),
+          ],
+        );
         if (!isFullscreen(context)) return controls;
         final fullscreenControls = PlayerSwipe(
           onSettle: (expand, velocity) async {
@@ -679,6 +686,74 @@ class _PlayerVideoState extends State<_PlayerVideo> {
           child: fullscreenControls,
         );
       },
+    );
+  }
+}
+
+@visibleForTesting
+class DesktopPlayerControls extends StatefulWidget {
+  const DesktopPlayerControls({super.key, required this.video});
+
+  final VideoState video;
+
+  @override
+  State<DesktopPlayerControls> createState() => _DesktopPlayerControlsState();
+}
+
+class _DesktopPlayerControlsState extends State<DesktopPlayerControls> {
+  Timer? _doublePressWindow;
+
+  @override
+  void dispose() {
+    _doublePressWindow?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = MaterialDesktopVideoControlsTheme.of(context);
+    final fullscreen = isFullscreen(context);
+    final data = fullscreen ? theme.fullscreen : theme.normal;
+    final padding =
+        data.padding ??
+        (fullscreen ? MediaQuery.paddingOf(context) : EdgeInsets.zero);
+    // The seek bar handles raw pointer events, so protect its area explicitly.
+    final seekBarArea =
+        padding.bottom +
+        data.bottomButtonBarMargin.vertical +
+        (data.bottomButtonBar.isEmpty ? 0.0 : data.buttonBarHeight) +
+        (data.displaySeekBar ? data.seekBarContainerHeight : 0.0);
+
+    // media_kit's onTapDown can fire before a button wins the gesture.
+    // Handle completed surface taps here, including double-click fullscreen.
+    return MaterialDesktopVideoControlsTheme(
+      normal: theme.normal.copyWith(
+        playAndPauseOnTap: false,
+        toggleFullscreenOnDoublePress: false,
+      ),
+      fullscreen: theme.fullscreen.copyWith(
+        playAndPauseOnTap: false,
+        toggleFullscreenOnDoublePress: false,
+      ),
+      child: GestureDetector(
+        excludeFromSemantics: true,
+        onTapUp: (details) {
+          if (details.localPosition.dy >= context.size!.height - seekBarArea) {
+            return;
+          }
+          unawaited(widget.video.widget.controller.player.playOrPause());
+          if (_doublePressWindow != null) {
+            _doublePressWindow!.cancel();
+            _doublePressWindow = null;
+            unawaited(toggleFullscreen(context));
+          } else {
+            _doublePressWindow = Timer(const Duration(milliseconds: 400), () {
+              _doublePressWindow = null;
+            });
+          }
+        },
+        child: MaterialDesktopVideoControls(widget.video),
+      ),
     );
   }
 }
@@ -1184,7 +1259,7 @@ class _Pill extends StatelessWidget {
 }
 
 bool _hasAudioChoices(PlaybackController playback) =>
-    playback.availableAudio.length > 1 || playback.audioTracks.length > 1;
+    playback.availableAudio.length > 1;
 
 void showQualitySheet(BuildContext context) {
   _showTrackSheet(context, (context, playback) {
@@ -1207,55 +1282,23 @@ void showQualitySheet(BuildContext context) {
 }
 
 void showAudioSheet(BuildContext context) {
-  _showTrackSheet(context, (context, playback) {
-    final choices = playback.availableAudio;
-    final tracks = playback.audioTracks;
-    final active = playback.player.state.track.audio;
-    return [
+  _showTrackSheet(
+    context,
+    (context, playback) => [
       const ListTile(title: Text('Audio')),
-      if (choices.length > 1)
-        for (final choice in choices)
-          _trackChoice(
-            context,
-            choice == 'dub' ? 'Dub' : 'Sub',
-            selected: choice == playback.audio,
-            onSelected: () => unawaited(
-              playback.setAudioPreference(choice).catchError((Object e) {
-                debugPrint('could not change audio preference: $e');
-              }),
-            ),
+      for (final choice in playback.availableAudio)
+        _trackChoice(
+          context,
+          choice == 'dub' ? 'Dub' : 'Sub',
+          selected: choice == playback.audio,
+          onSelected: () => unawaited(
+            playback.setAudioPreference(choice).catchError((Object e) {
+              debugPrint('could not change audio preference: $e');
+            }),
           ),
-      if (choices.length > 1 && tracks.length > 1) ...[
-        const Divider(),
-        const ListTile(title: Text('Audio tracks')),
-      ],
-      if (tracks.length > 1)
-        for (final track in tracks)
-          _trackChoice(
-            context,
-            _audioTrackLabel(track),
-            selected: active == track,
-            onSelected: () => unawaited(
-              playback.setAudioTrack(track).catchError((Object e) {
-                debugPrint('could not change audio track: $e');
-              }),
-            ),
-          ),
-    ];
-  });
-}
-
-String _audioTrackLabel(AudioTrack track) {
-  final title = track.title?.trim();
-  if (title != null && title.isNotEmpty) return title;
-  final language = track.language?.trim();
-  return switch (language?.toLowerCase().split(RegExp('[-_]')).first) {
-    'ja' || 'jpn' => 'Japanese',
-    'en' || 'eng' => 'English',
-    'de' || 'deu' || 'ger' => 'German',
-    null || '' || 'und' => 'Track ${track.id}',
-    _ => language!,
-  };
+        ),
+    ],
+  );
 }
 
 void _showTrackSheet(

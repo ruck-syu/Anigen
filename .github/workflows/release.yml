@@ -358,3 +358,22 @@ jobs:
           generate_release_notes: true
           make_latest: true
           files: dist/*
+
+      # The app reads these from releases/latest/download/, which isn't an API
+      # call, so GitHub's 60-requests-an-hour anonymous limit doesn't apply.
+      # They're built after publishing so they carry the generated notes.
+      - name: Publish update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/releases/tags/v$VERSION" | jq '{
+            tag_name, name, html_url, body, published_at,
+            assets: [.assets[] | {name, size, browser_download_url}]
+          }' > latest.json
+          gh api "repos/$REPO/releases?per_page=10" | jq '[
+            .[] | select(.draft | not) | {tag_name, name, published_at, body}
+          ]' > changelog.json
+          jq -e '.tag_name == "v" + env.VERSION and (.assets | length) > 0' latest.json
+          gh release upload "v$VERSION" latest.json changelog.json \
+            --repo "$REPO" --clobber

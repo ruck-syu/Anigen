@@ -3,9 +3,13 @@ import 'dart:async';
 import 'package:anigen/models/anime.dart';
 import 'package:anigen/services/library_store.dart';
 import 'package:anigen/services/playback_controller.dart';
-import 'package:flutter/foundation.dart';
+import 'package:anigen/widgets/player_overlay.dart';
+import 'package:anigen/widgets/player_swipe.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _AudioPlayer extends Fake implements NativePlayer {
@@ -17,6 +21,9 @@ class _AudioPlayer extends Fake implements NativePlayer {
 
   @override
   PlayerStream get stream => _events.stream;
+
+  @override
+  PlayerConfiguration get configuration => _events.configuration;
 
   @override
   PlayerState state = const PlayerState();
@@ -53,6 +60,12 @@ class _AudioPlayer extends Fake implements NativePlayer {
 
   @override
   Future<void> play({bool synchronized = true}) async => setPlaying(true);
+
+  @override
+  Future<void> playOrPause({
+    bool notify = true,
+    bool synchronized = true,
+  }) async => setPlaying(!state.playing);
 
   @override
   Future<void> setRate(double rate, {bool synchronized = true}) async {
@@ -112,6 +125,16 @@ class _PlayerEvents extends PlatformPlayer {
     playingController.add(playing);
     completedController.add(completed);
   }
+}
+
+class _VideoController extends Fake implements VideoController {
+  _VideoController(this.player);
+
+  @override
+  final Player player;
+
+  @override
+  final notifier = ValueNotifier<PlatformVideoController?>(null);
 }
 
 void main() {
@@ -198,6 +221,92 @@ void main() {
     },
     variant: TargetPlatformVariant.all(excluding: releaseIdleAudio.values),
   );
+
+  for (final playing in [true, false]) {
+    testWidgets('desktop minimize and expand preserve playing=$playing', (
+      tester,
+    ) async {
+      final native = _AudioPlayer();
+      final player = Player(platformPlayer: native);
+      final playback = PlaybackController.withPlayer(player)..expand();
+      final video = _VideoController(player);
+      native.setPlaying(playing);
+      final theme = MaterialDesktopVideoControlsThemeData(
+        visibleOnMount: true,
+        playAndPauseOnTap: true,
+        topButtonBar: [
+          MaterialCustomButton(
+            icon: const Icon(Icons.keyboard_arrow_down),
+            onPressed: playback.minimize,
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MaterialDesktopVideoControlsTheme(
+              normal: theme,
+              fullscreen: theme,
+              child: ListenableBuilder(
+                listenable: playback,
+                builder: (context, _) => PlayerSwipe(
+                  onSettle: (expand, _) {
+                    if (expand == false) playback.minimize();
+                  },
+                  child: Video(
+                    controller: video,
+                    wakelock: false,
+                    onEnterFullscreen: () async {},
+                    controls: playback.isExpanded
+                        ? (state) => DesktopPlayerControls(video: state)
+                        : (state) => GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: playback.expand,
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final minimize = find.byIcon(Icons.keyboard_arrow_down);
+      final press = await tester.startGesture(
+        tester.getCenter(minimize),
+        kind: PointerDeviceKind.mouse,
+      );
+      // The tap-down deadline elapses while the button and surface compete.
+      await tester.pump(kPressTimeout + const Duration(milliseconds: 1));
+      expect(native.state.playing, playing);
+      expect(playback.isExpanded, isTrue);
+      await press.up();
+      await press.removePointer();
+      await tester.pumpAndSettle();
+      expect(playback.isExpanded, isFalse);
+      expect(native.state.playing, playing);
+
+      await tester.tap(find.byType(Video));
+      await tester.pumpAndSettle();
+      expect(playback.isExpanded, isTrue);
+      expect(native.state.playing, playing);
+
+      await tester.tap(find.byType(Video));
+      await tester.pump();
+      expect(native.state.playing, !playing);
+      await tester.tap(find.byType(Video));
+      await tester.pumpAndSettle();
+      final controls = tester.element(find.byType(DesktopPlayerControls));
+      expect(isFullscreen(controls), isTrue);
+      expect(native.state.playing, playing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(theme.controlsHoverDuration);
+      playback.dispose();
+      video.notifier.dispose();
+      await player.dispose();
+    });
+  }
 
   group('episode playback', () {
     const title = LibraryTitle(title: 'Test', animeId: 'test-1', malId: 42);
@@ -397,59 +506,53 @@ void main() {
       expect(library.playbackRate, 1.75);
     });
 
-    test(
-      'selects embedded dub when tracks arrive and offers unique resolutions',
-      () async {
-        library.setPreferredAudio('dub');
-        await play();
-        const japanese = AudioTrack('1', null, 'jpn');
-        const english = AudioTrack('2', null, 'en-US');
-        const german = AudioTrack('3', 'German', null);
-        const hd = VideoTrack('1', null, null, h: 720);
-        const fullHd = VideoTrack('2', null, null, h: 1080);
-        native.setTracks(
-          Tracks(
-            audio: [
-              AudioTrack.auto(),
-              AudioTrack.no(),
-              japanese,
-              english,
-              german,
-            ],
-            video: [
-              VideoTrack.auto(),
-              hd,
-              fullHd,
-              const VideoTrack('3', null, null, h: 720),
-              const VideoTrack('4', null, null),
-            ],
-          ),
-        );
-        await Future<void>.delayed(Duration.zero);
-        expect(playback.audioTracks, [japanese, english, german]);
-        expect(native.selectedAudio, [english]);
-        expect(playback.videoTracks, [fullHd, hd]);
-        await playback.setAudioTrack(german);
-        await playback.setVideoTrack(hd);
-        expect(native.state.track.audio, german);
-        expect(native.state.track.video, hd);
-        await playback.setVideoTrack(VideoTrack.auto());
-        expect(native.state.track.video, VideoTrack.auto());
-      },
-    );
-
-    test('uses the scraper default for embedded audio in Sub mode', () async {
-      streamFor = (_, _) async => {
-        'url': 'https://cdn.test/video.m3u8',
-        'defaultAudio': 'jpn',
-      };
-      const japanese = AudioTrack('1', null, 'ja');
-      const english = AudioTrack('2', null, 'eng');
+    test('offers unique video resolutions and supports switching', () async {
       await play();
-      native.setTracks(const Tracks(audio: [english, japanese]));
-      await Future<void>.delayed(Duration.zero);
-      expect(native.selectedAudio, [japanese]);
+      const hd = VideoTrack('1', null, null, h: 720);
+      const fullHd = VideoTrack('2', null, null, h: 1080);
+      native.setTracks(
+        Tracks(
+          video: [
+            VideoTrack.auto(),
+            hd,
+            fullHd,
+            const VideoTrack('3', null, null, h: 720),
+            const VideoTrack('4', null, null),
+          ],
+        ),
+      );
+      expect(playback.videoTracks, [fullHd, hd]);
+      await playback.setVideoTrack(hd);
+      expect(native.state.track.video, hd);
+      await playback.setVideoTrack(VideoTrack.auto());
+      expect(native.state.track.video, VideoTrack.auto());
     });
+
+    for (final audio in ['sub', 'dub']) {
+      test(
+        'keeps the stream’s embedded audio default in $audio mode',
+        () async {
+          library.setPreferredAudio(audio);
+          streamFor = (_, _) async => {
+            'url': 'https://cdn.test/$audio.m3u8',
+            'defaultAudio': 'jpn',
+          };
+          const japanese = AudioTrack('1', null, 'jpn');
+          const english = AudioTrack('2', null, 'en-US');
+          const streamDefault = AudioTrack('3', null, null);
+          await play();
+          native.state = native.state.copyWith(
+            track: native.state.track.copyWith(audio: streamDefault),
+          );
+          native.setTracks(
+            const Tracks(audio: [japanese, english, streamDefault]),
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(native.state.track.audio, streamDefault);
+          expect(native.selectedAudio, isEmpty);
+        },
+      );
+    }
 
     for (final caseName in ['empty', 'throws', 'no MAL ID']) {
       test('uses embedded skip times when AniSkip is $caseName', () async {
@@ -487,19 +590,6 @@ void main() {
       await play();
       expect(playback.audio, 'sub');
     });
-
-    test(
-      'selects Japanese audio in Sub mode even without scraper defaultAudio',
-      () async {
-        streamFor = (_, _) async => {'url': 'https://cdn.test/video.m3u8'};
-        const english = AudioTrack('1', 'English', 'en');
-        const japanese = AudioTrack('2', 'Japanese', 'ja');
-        await play();
-        native.setTracks(const Tracks(audio: [english, japanese]));
-        await Future<void>.delayed(Duration.zero);
-        expect(native.selectedAudio, [japanese]);
-      },
-    );
 
     test('merges embedded outro when AniSkip only provides intro', () async {
       skipsFor = (_, _) async => const [

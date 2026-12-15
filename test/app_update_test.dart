@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:anigen/services/app_update.dart';
@@ -160,6 +161,55 @@ void main() {
           'assets': const [],
         }, platform: 'windows'),
         isNull,
+      );
+    });
+  });
+
+  group('AppUpdate.latest', () {
+    const manifestPath =
+        '/ruck-syu/Anigen/releases/latest/download/latest.json';
+    const apiPath = '/repos/ruck-syu/Anigen/releases/latest';
+
+    test('reads latest.json without calling the GitHub API', () async {
+      final requested = <String>[];
+      final client = MockClient((request) async {
+        requested.add(request.url.toString());
+        if (request.url.path == manifestPath) {
+          return http.Response(jsonEncode(sampleReleaseJson), 200);
+        }
+        return http.Response('rate limited', 403);
+      });
+      final release = await AppUpdate.latest(client: client);
+      expect(release?.version, '1.7.0');
+      expect(requested.where((u) => u.contains('api.github.com')), isEmpty);
+    });
+
+    test('falls back to the API when latest.json is missing', () async {
+      final client = MockClient((request) async {
+        if (request.url.path == apiPath) {
+          return http.Response(jsonEncode(sampleReleaseJson), 200);
+        }
+        return http.Response('Not Found', 404);
+      });
+      final release = await AppUpdate.latest(client: client);
+      expect(release?.version, '1.7.0');
+    });
+
+    test('explains a rate-limited fallback', () async {
+      final client = MockClient(
+        (request) async => request.url.path == apiPath
+            ? http.Response('rate limited', 403)
+            : http.Response('Not Found', 404),
+      );
+      expect(
+        AppUpdate.latest(client: client),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('rate limiting'),
+          ),
+        ),
       );
     });
   });

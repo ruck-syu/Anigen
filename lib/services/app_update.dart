@@ -84,6 +84,12 @@ typedef _ShellExecuteWDart =
 /// asset (SHA-256 when published), and installs it in place on Android,
 /// Windows, and macOS.
 class AppUpdate {
+  /// Published by the release workflow on every release. Served from a
+  /// release download link, so GitHub's 60-an-hour API limit doesn't apply.
+  static const _manifestUrl =
+      'https://github.com/ruck-syu/Anigen/releases/latest/download/latest.json';
+
+  /// Fallback for releases made before `latest.json` existed.
   static const _latestUrl =
       'https://api.github.com/repos/ruck-syu/Anigen/releases/latest';
   static const _releasesUrl = 'https://github.com/ruck-syu/Anigen/releases';
@@ -209,24 +215,19 @@ class AppUpdate {
   }
 
   /// The latest release, or null if there isn't one for this platform.
-  static Future<AppRelease?> latest() async {
-    final client = http.Client();
-    final Map<String, dynamic> json;
+  /// Reads `latest.json` from the latest release and only asks the GitHub API
+  /// when that file is missing.
+  static Future<AppRelease?> latest({
+    @visibleForTesting http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    final Map<String, dynamic>? json;
     try {
-      final response = await _get(
-        client,
-        Uri.parse(_latestUrl),
-        headers: const {'Accept': 'application/vnd.github+json'},
-      );
-      if (response.statusCode == 404) return null;
-      if (response.statusCode != 200) {
-        throw Exception('github answered ${response.statusCode}');
-      }
-      final body = await response.stream.bytesToString().timeout(_timeout);
-      json = jsonDecode(body) as Map<String, dynamic>;
+      json = await _manifest(httpClient) ?? await _apiRelease(httpClient);
     } finally {
-      client.close();
+      if (client == null) httpClient.close();
     }
+    if (json == null) return null;
 
     final abis = Platform.isAndroid
         ? (await _channel.invokeListMethod<String>('abis') ?? const <String>[])
@@ -240,6 +241,42 @@ class AppUpdate {
         : 'other';
 
     return parseRelease(json, platform: platform, androidAbis: abis);
+  }
+
+  /// The `latest.json` release manifest, or null if it can't be read.
+  static Future<Map<String, dynamic>?> _manifest(http.Client client) async {
+    try {
+      final response = await _get(client, Uri.parse(_manifestUrl));
+      if (response.statusCode != 200) {
+        await response.stream.drain<void>().timeout(_timeout);
+        return null;
+      }
+      final body = await response.stream.bytesToString().timeout(_timeout);
+      final json = jsonDecode(body);
+      return json is Map<String, dynamic> && json['tag_name'] is String
+          ? json
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The latest release from the GitHub API, or null if there isn't one.
+  static Future<Map<String, dynamic>?> _apiRelease(http.Client client) async {
+    final response = await _get(
+      client,
+      Uri.parse(_latestUrl),
+      headers: const {'Accept': 'application/vnd.github+json'},
+    );
+    if (response.statusCode == 404) return null;
+    if (response.statusCode == 403 || response.statusCode == 429) {
+      throw Exception('GitHub is rate limiting this network, try again later');
+    }
+    if (response.statusCode != 200) {
+      throw Exception('github answered ${response.statusCode}');
+    }
+    final body = await response.stream.bytesToString().timeout(_timeout);
+    return jsonDecode(body) as Map<String, dynamic>;
   }
 
   /// Parses a GitHub release JSON payload for [platform] (`android`, `windows`,

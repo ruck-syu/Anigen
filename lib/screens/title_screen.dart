@@ -32,7 +32,6 @@ class _TitleScreenState extends State<TitleScreen> {
   final _library = LibraryStore.instance;
   final _playback = PlaybackController.instance;
   final _anilist = AniListProvider();
-  final _episodeQueryController = TextEditingController();
 
   AniListMedia? _info;
   Timer? _airingRefresh;
@@ -44,9 +43,7 @@ class _TitleScreenState extends State<TitleScreen> {
   List<Episode>? _episodes;
   String? _sourceError;
   bool _descriptionExpanded = false;
-  bool _newestFirst = false;
   int _selectedRange = 0;
-  String _episodeQuery = '';
   _Tab _tab = _Tab.episodes;
 
   int? get _anilistId => widget.title.anilistId ?? _info?.id;
@@ -70,7 +67,6 @@ class _TitleScreenState extends State<TitleScreen> {
   @override
   void dispose() {
     _airingRefresh?.cancel();
-    _episodeQueryController.dispose();
     super.dispose();
   }
 
@@ -200,11 +196,17 @@ class _TitleScreenState extends State<TitleScreen> {
         }
       }
       if (!mounted || request != _sourceRequest) return;
-      _episodeQueryController.clear();
+      final orderedEpisodes = episodes.indexed.toList()
+        ..sort((a, b) {
+          final first = num.tryParse(a.$2.number) ?? double.infinity;
+          final second = num.tryParse(b.$2.number) ?? double.infinity;
+          final order = first.compareTo(second);
+          return order == 0 ? a.$1.compareTo(b.$1) : order;
+        });
+      episodes = [for (final (_, episode) in orderedEpisodes) episode];
       setState(() {
         _source = source;
         _episodes = episodes;
-        _episodeQuery = '';
         final resume = _resumeEpisode;
         _selectedRange = resume == null
             ? 0
@@ -323,6 +325,10 @@ class _TitleScreenState extends State<TitleScreen> {
       context: context,
       isScrollControlled: true,
       useRootNavigator: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
       showDragHandle: true,
       builder: (context) => _TrackingSheet(
         title: _title,
@@ -780,87 +786,41 @@ class _TitleScreenState extends State<TitleScreen> {
 
   static int _episodeRangeSize(int count) => count > 200 ? 100 : 50;
 
-  Widget _buildEpisodeControls(List<Episode> episodes, bool wide) {
-    final rangeSize = _episodeRangeSize(episodes.length);
+  Widget _buildEpisodeRanges(List<Episode> episodes, int rangeSize, bool wide) {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: _maxWidth),
         child: Padding(
           padding: EdgeInsets.fromLTRB(wide ? 32 : 16, 8, wide ? 32 : 16, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: () =>
-                        setState(() => _newestFirst = !_newestFirst),
-                    icon: const Icon(Icons.swap_vert),
-                    label: Text(_newestFirst ? 'Newest' : 'Oldest'),
-                  ),
-                  if (episodes.length > 30) ...[
-                    const SizedBox(width: 12),
-                    Flexible(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 200),
-                        child: TextField(
-                          controller: _episodeQueryController,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          onChanged: (value) =>
-                              setState(() => _episodeQuery = value.trim()),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: 'Jump to ep...',
-                            suffixIcon: _episodeQuery.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: 'Clear episode filter',
-                                    icon: const Icon(Icons.clear),
-                                    onPressed: () {
-                                      _episodeQueryController.clear();
-                                      setState(() => _episodeQuery = '');
-                                    },
-                                  ),
-                          ),
+                  for (
+                    var start = 0;
+                    start < episodes.length;
+                    start += rangeSize
+                  )
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(end: 8),
+                      child: ChoiceChip(
+                        label: Text(
+                          '${episodes[start].number}–'
+                          '${episodes[(start + rangeSize - 1).clamp(0, episodes.length - 1)].number}',
                         ),
+                        selected: start ~/ rangeSize == _selectedRange,
+                        onSelected: (selected) {
+                          if (selected) {
+                            setState(() => _selectedRange = start ~/ rangeSize);
+                          }
+                        },
                       ),
                     ),
-                  ],
                 ],
               ),
-              if (episodes.length > rangeSize && _episodeQuery.isEmpty)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (
-                        var start = 0;
-                        start < episodes.length;
-                        start += rangeSize
-                      )
-                        Padding(
-                          padding: const EdgeInsetsDirectional.only(end: 8),
-                          child: ChoiceChip(
-                            label: Text(
-                              '${episodes[start].number}–'
-                              '${episodes[(start + rangeSize - 1).clamp(0, episodes.length - 1)].number}',
-                            ),
-                            selected: start ~/ rangeSize == _selectedRange,
-                            onSelected: (selected) {
-                              if (selected) {
-                                setState(
-                                  () => _selectedRange = start ~/ rangeSize,
-                                );
-                              }
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
       ),
@@ -937,19 +897,11 @@ class _TitleScreenState extends State<TitleScreen> {
         ? _playback.episode?.url
         : null;
     final rangeSize = _episodeRangeSize(episodes.length);
-    final filtering = _episodeQuery.isNotEmpty;
-    final start = filtering ? 0 : _selectedRange * rangeSize;
-    final end = filtering
-        ? episodes.length
-        : (start + rangeSize).clamp(start, episodes.length);
-    final indices = [
-      for (var index = start; index < end; index++)
-        if (!filtering || episodes[index].number.startsWith(_episodeQuery))
-          index,
-    ];
+    final start = _selectedRange * rangeSize;
+    final end = (start + rangeSize).clamp(start, episodes.length);
+    final itemCount = end - start;
     Widget tile(int index) {
-      final sourceIndex =
-          indices[_newestFirst ? indices.length - 1 - index : index];
+      final sourceIndex = start + index;
       final episode = episodes[sourceIndex];
       return EpisodeTile(
         episode: episode,
@@ -967,16 +919,11 @@ class _TitleScreenState extends State<TitleScreen> {
     }
 
     return [
-      if (episodes.length > 1)
-        SliverToBoxAdapter(child: _buildEpisodeControls(episodes, wide)),
-      if (indices.isEmpty)
-        const SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.all(32),
-            child: Center(child: Text('No matching episodes')),
-          ),
-        )
-      else if (wide)
+      if (episodes.length > rangeSize)
+        SliverToBoxAdapter(
+          child: _buildEpisodeRanges(episodes, rangeSize, wide),
+        ),
+      if (wide)
         SliverPadding(
           padding: EdgeInsets.symmetric(
             horizontal: width > _maxWidth ? (width - _maxWidth) / 2 + 16 : 16,
@@ -988,13 +935,13 @@ class _TitleScreenState extends State<TitleScreen> {
               crossAxisSpacing: 8,
               mainAxisExtent: EpisodeTile.extent(context),
             ),
-            itemCount: indices.length,
+            itemCount: itemCount,
             itemBuilder: (context, index) => tile(index),
           ),
         )
       else
         SliverList.builder(
-          itemCount: indices.length,
+          itemCount: itemCount,
           itemBuilder: (context, index) => Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: _maxWidth),

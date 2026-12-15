@@ -27,7 +27,7 @@ void main() {
     final numbers = {
       'short-show': ['1', '2', '3'],
       'alternate-show': ['9'],
-      'long-show': [for (var i = 1; i <= 125; i++) '$i'],
+      'long-show': [for (var i = 125; i >= 1; i--) '$i'],
       'marathon-show': [for (var i = 0; i <= 200; i++) '${i + 10}'],
     };
     final episodes = {
@@ -91,7 +91,7 @@ void main() {
   });
 
   testWidgets(
-    'ranges start at the resume episode and support sorting and jumping',
+    'ranges start at the resume episode and display oldest episodes first',
     (tester) async {
       library.setEpisodeWatched(_long, '50', watched: true);
       await _pumpTitle(tester, _long);
@@ -100,31 +100,14 @@ void main() {
       final resumeRange = find.widgetWithText(ChoiceChip, '51–100');
       expect(tester.widget<ChoiceChip>(resumeRange).selected, isTrue);
       expect(_firstEpisode(tester), '51');
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('Oldest'), findsNothing);
+      expect(find.text('Newest'), findsNothing);
 
       await tester.tap(firstRange);
       await tester.pumpAndSettle();
       expect(tester.widget<ChoiceChip>(firstRange).selected, isTrue);
       expect(_firstEpisode(tester), '1');
-
-      await tester.tap(find.text('Oldest'));
-      await tester.pumpAndSettle();
-      expect(find.text('Newest'), findsOneWidget);
-      expect(_firstEpisode(tester), '50');
-
-      final filter = find.byType(TextField);
-      await tester.enterText(filter, '120');
-      await tester.pumpAndSettle();
-      expect(find.byType(ChoiceChip), findsNothing);
-      expect(find.text('Episode 120'), findsOneWidget);
-      expect(find.byType(EpisodeTile), findsOneWidget);
-
-      await tester.enterText(filter, '999');
-      await tester.pumpAndSettle();
-      expect(find.text('No matching episodes'), findsOneWidget);
-      await tester.tap(find.byTooltip('Clear episode filter'));
-      await tester.pumpAndSettle();
-      expect(tester.widget<ChoiceChip>(firstRange).selected, isTrue);
-      expect(_firstEpisode(tester), '50');
     },
   );
 
@@ -166,14 +149,11 @@ void main() {
     expect(find.text('Watched'), findsNothing);
   });
 
-  testWidgets('bulk marking uses the full source order from a filtered list', (
+  testWidgets('bulk marking includes episodes from earlier ranges', (
     tester,
   ) async {
     await _pumpTitle(tester, _long);
-    await tester.tap(find.text('Oldest'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '52');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.tap(find.widgetWithText(ChoiceChip, '51–100'));
     await tester.pumpAndSettle();
     final episode = find.text('Episode 52');
     final markThrough = find.text('Mark up to episode 52 watched');

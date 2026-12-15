@@ -87,7 +87,6 @@ class PlaybackController extends ChangeNotifier {
   String _audio = 'sub';
   String get audio => isActive ? _audio : LibraryStore.instance.preferredAudio;
   List<String> availableAudio = const ['sub'];
-  bool _autoSelectAudio = false;
 
   /// The current episode's subtitle files, and the one showing (null when
   /// subtitles are off).
@@ -123,11 +122,6 @@ class PlaybackController extends ChangeNotifier {
   SkipInterval? skipAt(Duration position) =>
       skips.where((s) => s.contains(position)).firstOrNull;
 
-  List<AudioTrack> get audioTracks => [
-    for (final track in _player?.state.tracks.audio ?? const <AudioTrack>[])
-      if (track.id != 'auto' && track.id != 'no') track,
-  ];
-
   List<VideoTrack> get videoTracks {
     final tracks = _player?.state.tracks.video;
     if (tracks == null) return const [];
@@ -148,9 +142,7 @@ class PlaybackController extends ChangeNotifier {
   Player _bindPlayer(Player player) {
     player.stream.position.listen(_onPosition);
     player.stream.tracks.listen((_) {
-      if (!isActive) return;
-      if (!isLoading && _autoSelectAudio) unawaited(_selectPreferredAudio());
-      notifyListeners();
+      if (isActive) notifyListeners();
     });
     player.stream.track.listen((_) {
       if (isActive) notifyListeners();
@@ -342,56 +334,16 @@ class PlaybackController extends ChangeNotifier {
     return const ['sub'];
   }
 
-  Future<void> _applyTrackPreferences(int request) async {
-    final subtitlesOff = _pickedSubtitle && _subtitleLabel == null;
-    if (!_autoSelectAudio && !subtitlesOff) return;
+  Future<void> _applySubtitlesOff(int request) async {
+    if (!_pickedSubtitle || _subtitleLabel != null) return;
     await _fileLoaded(const Duration(seconds: 20));
-    if (request != _request) return;
-    // The tracks listener also checks when variants appear after file load.
-    if (_autoSelectAudio) unawaited(_selectPreferredAudio());
-    if (subtitlesOff && _pickedSubtitle && _subtitleLabel == null) {
-      try {
-        await player.setSubtitleTrack(SubtitleTrack.no());
-      } catch (e) {
-        debugPrint('could not disable subtitles: $e');
-      }
+    if (request != _request || !_pickedSubtitle || _subtitleLabel != null) {
+      return;
     }
-  }
-
-  static String? _audioLanguage(String? value) {
-    final code = value?.trim().toLowerCase().split(RegExp('[-_]')).first;
-    return switch (code) {
-      'eng' || 'english' || 'dub' => 'en',
-      'jpn' || 'japanese' => 'ja',
-      'deu' || 'ger' || 'german' => 'de',
-      _ => code,
-    };
-  }
-
-  Future<void> _selectPreferredAudio() async {
-    final tracks = audioTracks;
-    if (tracks.length < 2) return;
-    AudioTrack? match(String? value) {
-      if (value == null || value.trim().isEmpty) return null;
-      final language = _audioLanguage(value);
-      return tracks.where((track) {
-        return track.id == value ||
-            _audioLanguage(track.language) == language ||
-            _audioLanguage(track.title) == language;
-      }).firstOrNull;
-    }
-
-    final preferred =
-        (audio == 'dub' ? match('en') : null) ??
-        match(_stream['defaultAudio']) ??
-        (audio == 'sub' ? match('ja') : null);
-    if (preferred == null) return;
-    _autoSelectAudio = false;
-    if (preferred == player.state.track.audio) return;
     try {
-      await player.setAudioTrack(preferred);
+      await player.setSubtitleTrack(SubtitleTrack.no());
     } catch (e) {
-      debugPrint('could not select preferred audio: $e');
+      debugPrint('could not disable subtitles: $e');
     }
   }
 
@@ -404,7 +356,6 @@ class PlaybackController extends ChangeNotifier {
     final request = ++_request;
     _audio = LibraryStore.instance.preferredAudio;
     _audioReload = audioReload;
-    _autoSelectAudio = false;
     if (audioReload == null) availableAudio = const ['sub'];
     this.episode = episode;
     isLoading = true;
@@ -496,10 +447,9 @@ class PlaybackController extends ChangeNotifier {
       if (audioReload?.playing ?? true) await player.play();
       if (request != _request) return;
 
-      _autoSelectAudio = true;
       _audioReload = null;
       isLoading = false;
-      unawaited(_applyTrackPreferences(request));
+      unawaited(_applySubtitlesOff(request));
       notifyListeners();
       unawaited(
         _loadSkipTimes(
@@ -780,11 +730,6 @@ class PlaybackController extends ChangeNotifier {
     );
   }
 
-  Future<void> setAudioTrack(AudioTrack track) {
-    _autoSelectAudio = false;
-    return player.setAudioTrack(track);
-  }
-
   Future<void> setVideoTrack(VideoTrack track) => player.setVideoTrack(track);
 
   void expand() {
@@ -802,7 +747,6 @@ class PlaybackController extends ChangeNotifier {
     _saveProgress();
     _request++;
     _invalidatePrefetch();
-    _autoSelectAudio = false;
     _audioReload = null;
     availableAudio = const ['sub'];
     title = null;

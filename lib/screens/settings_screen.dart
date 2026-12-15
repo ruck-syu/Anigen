@@ -663,7 +663,24 @@ class _ChangelogDialogState extends State<_ChangelogDialog> {
 
   static Future<List<({String name, String date, String notes})>>
   _load() async {
-    final response = await http
+    // changelog.json ships with each release as a download, which GitHub's
+    // 60-an-hour API limit doesn't cover; the API is the fallback.
+    http.Response? response;
+    try {
+      response = await http
+          .get(
+            Uri.parse(
+              'https://github.com/ruck-syu/Anigen/releases/latest/download/changelog.json',
+            ),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200 || jsonDecode(response.body) is! List) {
+        response = null;
+      }
+    } catch (_) {
+      response = null;
+    }
+    response ??= await http
         .get(
           Uri.parse(
             'https://api.github.com/repos/ruck-syu/Anigen/releases?per_page=10',
@@ -671,6 +688,9 @@ class _ChangelogDialogState extends State<_ChangelogDialog> {
           headers: {'Accept': 'application/vnd.github+json'},
         )
         .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 403 || response.statusCode == 429) {
+      throw Exception('GitHub is rate limiting this network, try again later');
+    }
     if (response.statusCode != 200) {
       throw Exception('github returned ${response.statusCode}');
     }
