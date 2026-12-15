@@ -61,6 +61,18 @@ void main() {
         'size': 96,
       },
       {
+        'name': 'Anigen-v1.7.0-armeabi-v7a.apk',
+        'browser_download_url':
+            'https://github.com/ruck-syu/Anigen/releases/download/v1.7.0/Anigen-v1.7.0-armeabi-v7a.apk',
+        'size': 23000000,
+      },
+      {
+        'name': 'Anigen-v1.7.0-armeabi-v7a.apk.sha256',
+        'browser_download_url':
+            'https://github.com/ruck-syu/Anigen/releases/download/v1.7.0/Anigen-v1.7.0-armeabi-v7a.apk.sha256',
+        'size': 98,
+      },
+      {
         'name': 'Anigen-v1.7.0-windows-x64-setup.exe',
         'browser_download_url':
             'https://github.com/ruck-syu/Anigen/releases/download/v1.7.0/Anigen-v1.7.0-windows-x64-setup.exe',
@@ -122,6 +134,22 @@ void main() {
         expect(macos.fileName, 'Anigen-v1.7.0-macos.dmg');
         expect(macos.downloadSize, 45000000);
         expect(macos.sha256Url, endsWith('.dmg.sha256'));
+      },
+    );
+
+    test(
+      'selects the 32-bit APK and checksum when only armeabi-v7a is supported',
+      () {
+        final release = AppUpdate.parseRelease(
+          sampleReleaseJson,
+          platform: 'android',
+          androidAbis: ['armeabi-v7a'],
+        );
+        expect(release?.fileName, 'Anigen-v1.7.0-armeabi-v7a.apk');
+        expect(
+          release?.sha256Url,
+          endsWith('/Anigen-v1.7.0-armeabi-v7a.apk.sha256'),
+        );
       },
     );
 

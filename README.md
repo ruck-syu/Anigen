@@ -36,7 +36,8 @@ Download the latest build from [Releases](https://github.com/ruck-syu/Anigen/rel
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| Android | `Anigen-vX.Y.Z-arm64-v8a.apk` | For 64-bit ARM phones and tablets. Allow installs from unknown sources. Later updates can be installed from settings. |
+| Android and Android TV (64-bit ARM) | `Anigen-vX.Y.Z-arm64-v8a.apk` | Allow installs from unknown sources. Later updates can be installed from settings. |
+| Android and Android TV (32-bit ARM) | `Anigen-vX.Y.Z-armeabi-v7a.apk` | Use on devices running 32-bit Android, including some TV sticks. |
 | Windows | `Anigen-vX.Y.Z-windows-x64-setup.exe` | SmartScreen may warn that the app isn't recognised. Choose **More info → Run anyway**. |
 | macOS | `Anigen-vX.Y.Z-macos.dmg` | Universal build (Apple silicon and Intel). Drag the app to Applications. The app isn't notarised, so the first launch is blocked: open **System Settings → Privacy & Security** and choose **Open Anyway**. |
 
@@ -58,7 +59,7 @@ fvm flutter pub get
 
 fvm flutter run                                              # debug, on a connected device
 
-fvm flutter build apk --release --target-platform=android-arm64
+fvm flutter build apk --release --split-per-abi --target-platform=android-arm,android-arm64
 fvm flutter build windows --release
 fvm flutter build macos --release
 ```
@@ -84,7 +85,7 @@ Scrapers are downloaded at runtime, not bundled in release or debug builds. The 
 
 - The version is `vMAJOR.MINOR.PATCH`. `MAJOR.MINOR` comes from `pubspec.yaml`, and the patch is one more than the newest tag in that series.
 - To start a new series, bump the minor (or major) version in `pubspec.yaml`.
-- The Android versionCode is derived from the version (`1.6.2` → `1060002`), so it always increases.
+- The Android build number is derived from the version (`1.6.2` → `1060002`). Flutter adds a fixed per-ABI offset to each APK's versionCode.
 - CI signs Android builds with the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` repository secrets.
 
 ---

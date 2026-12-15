@@ -72,12 +72,11 @@ android {
     }
 }
 
-// Releases are 64-bit ARM only. Plugins ship prebuilt libraries for every
-// ABI, so leave the others out (Flutter overrides ndk.abiFilters)
+// Release APKs support both ARM ABIs. Exclude prebuilt x86 plugin libraries.
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
         variant.packaging.jniLibs.excludes.addAll(
-            listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
+            listOf("lib/x86/**", "lib/x86_64/**")
         )
     }
 }
