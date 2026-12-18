@@ -1,12 +1,20 @@
-# Anigen
+<p align="center">
+  <img src="assets/icon.png" width="96" alt="Anigen logo" />
+</p>
 
-**Anigen** is an ad-free anime client for Android, Windows and macOS, built with Flutter. Scraping logic lives in a separate repository ([`anigen-scrapers`](https://github.com/ruck-syu/anigen-scrapers), ported from [`ani-cli`](https://github.com/pystardust/ani-cli)) and loads at runtime. Titles, artwork and tracking come from [AniList](https://anilist.co).
+<h1 align="center">Anigen</h1>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Flutter-%2302569B.svg?style=for-the-badge&logo=Flutter&logoColor=white" alt="Flutter" />
   <img src="https://img.shields.io/badge/Android-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows" />
   <img src="https://img.shields.io/badge/macOS-000000?style=for-the-badge&logo=apple&logoColor=white" alt="macOS" />
+</p>
+
+**Anigen** is an ad-free anime client for Android, Windows and macOS, built with Flutter. Scraping logic lives in a separate repository ([`anigen-scrapers`](https://github.com/ruck-syu/anigen-scrapers), ported from [`ani-cli`](https://github.com/pystardust/ani-cli)) and loads at runtime. Titles, artwork and tracking come from [AniList](https://anilist.co).
+
+<p align="center">
+  <img src="docs/screenshots/home.png" alt="Anigen home screen" width="100%" />
 </p>
 
 > [!IMPORTANT]
