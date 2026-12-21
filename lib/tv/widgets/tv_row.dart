@@ -75,6 +75,7 @@ class TvRowsState extends State<TvRows> {
   final _vertical = ScrollController();
   bool _restore = false;
   String? _active;
+  FocusNode? _pending;
   FocusScopeNode? _scope;
 
   @override
@@ -90,6 +91,7 @@ class TvRowsState extends State<TvRows> {
   // favourite), Flutter restores the bare scope on return. Never steal focus
   // from a dialog, another route or the rail while waiting for that return.
   void _recover() {
+    if (!_scope!.hasFocus) _pending = null;
     if (_scope!.hasFocus &&
         (_restore || (widget.autofocus && _scope!.hasPrimaryFocus))) {
       enter();
@@ -122,6 +124,7 @@ class TvRowsState extends State<TvRows> {
       final count = rows.where((r) => r.id == id).firstOrNull?.count ?? 0;
       final nodes = _nodes[id]!;
       while (nodes.length > count) {
+        if (_pending == nodes.last) _pending = null;
         nodes.removeLast().dispose();
       }
       if (nodes.isEmpty) {
@@ -157,6 +160,8 @@ class TvRowsState extends State<TvRows> {
         final node = FocusNode(debugLabel: '$id [$i]');
         node.addListener(() {
           if (!node.hasFocus || _restore) return;
+          if (_pending != null && _pending != node) return;
+          _pending = null;
           _remember(_rows.firstWhere((r) => r.id == id), i);
         });
         nodes.add(node);
@@ -193,12 +198,15 @@ class TvRowsState extends State<TvRows> {
       row.count - 1,
     );
     final node = _nodes[row.id]![i];
+    _pending = null;
     if (node.hasFocus) {
       _remember(row, i);
       return;
     }
-    // A lazy child may have no Focus attachment. Jump to its layout slot
-    // first. Flutter defers requestFocus until the node is reparented.
+    // Key repeats can arrive before layout. Navigate from the intended
+    // slot immediately, but only notify onFocused after focus actually moves.
+    _active = row.id;
+    _last[row.id] = (index: i, key: row.itemKey?.call(i));
     if (node.parent == null) {
       final strip = _strips[row.id];
       if (strip != null && strip.hasClients) {
@@ -215,6 +223,17 @@ class TvRowsState extends State<TvRows> {
               layout.getGeometryForChildIndex(i).scrollOffset,
         );
       }
+      // Never queue requestFocus on a detached node: Flutter would replay
+      // it even if a newer key has already selected a different slot.
+      _pending = node;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _pending != node) return;
+        _pending = null;
+        if (node.parent != null && !_restore && _scope!.hasFocus) {
+          node.requestFocus();
+        }
+      });
+      return;
     }
     node.requestFocus();
   }

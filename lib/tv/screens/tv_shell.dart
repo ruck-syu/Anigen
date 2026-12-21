@@ -8,6 +8,7 @@ import 'package:anigen/tv/screens/tv_settings_screen.dart';
 import 'package:anigen/tv/tv_theme.dart';
 import 'package:anigen/tv/widgets/tv_nav_rail.dart';
 import 'package:anigen/tv/widgets/tv_back.dart';
+import 'package:anigen/tv/widgets/tv_row.dart';
 
 class TvShell extends StatefulWidget {
   const TvShell({super.key, this.provider});
@@ -18,6 +19,7 @@ class TvShell extends StatefulWidget {
 }
 
 class _TvShellState extends State<TvShell> {
+  final _searchRows = GlobalKey<TvRowsState>();
   final _rail = GlobalKey<TvNavRailState>();
   final _scopes = {
     for (final s in TvSection.values) s: FocusScopeNode(debugLabel: s.label),
@@ -43,14 +45,23 @@ class _TvShellState extends State<TvShell> {
     // restores its last focused child, even after visiting another section.
     if (!firstVisit) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _section == section) _scopes[section]!.requestFocus();
+        if (!mounted || _section != section) return;
+        // Restore the search row or result, never the nested text editor.
+        if (section == TvSection.search) {
+          _searchRows.currentState?.enter();
+        } else {
+          _scopes[section]!.requestFocus();
+        }
       });
     }
   }
 
   Widget _content(TvSection section) => switch (section) {
     TvSection.home => TvHomeScreen(provider: widget.provider),
-    TvSection.search => TvSearchScreen(provider: widget.provider),
+    TvSection.search => TvSearchScreen(
+      provider: widget.provider,
+      rowsKey: _searchRows,
+    ),
     TvSection.library => TvLibraryScreen(
       onBrowse: () => _enter(TvSection.home),
     ),

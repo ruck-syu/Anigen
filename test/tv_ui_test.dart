@@ -470,6 +470,116 @@ void main() {
       controller.selection = const TextSelection.collapsed(offset: 0);
       await _press(tester, _left);
       expect(_focused, 'Search');
+      await _press(tester, _right);
+      expect(_focused, 'search [0]');
+      expect(field.focusNode!.hasFocus, isFalse);
+      await _press(tester, _ok);
+      await _press(tester, _back);
+      await _press(tester, _right);
+      expect(_focused, 'search [0]');
+      expect(field.focusNode!.hasFocus, isFalse);
+    },
+  );
+
+  testWidgets('rapid navigation supersedes a pending lazy grid focus', (
+    tester,
+  ) async {
+    Widget item(BuildContext context, int i, FocusNode node) =>
+        Focus(focusNode: node, child: Text('Item $i'));
+    await _show(
+      tester,
+      const Size(960, 540),
+      Scaffold(
+        body: TvRows(
+          rows: [
+            TvRow(id: 'ranges', count: 1, columns: 1, itemBuilder: item),
+            TvRow(
+              id: 'episodes',
+              count: 100,
+              columns: 5,
+              itemHeight: 100,
+              initialIndex: 48,
+              itemBuilder: item,
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(_focused, 'ranges [0]');
+    expect(find.text('Item 48'), findsNothing);
+    await tester.sendKeyEvent(_down);
+    await tester.sendKeyEvent(_right);
+    await tester.pumpAndSettle();
+    expect(_focused, 'episodes [49]');
+  });
+
+  testWidgets('returning to the previous row abandons a pending strip jump', (
+    tester,
+  ) async {
+    Widget item(BuildContext context, int i, FocusNode node) =>
+        Focus(focusNode: node, child: Text('Card $i'));
+    await _show(
+      tester,
+      const Size(960, 540),
+      Scaffold(
+        body: TvRows(
+          rows: [
+            TvRow(id: 'controls', count: 1, columns: 1, itemBuilder: item),
+            TvRow(
+              id: 'strip',
+              count: 100,
+              itemWidth: (_) => 150,
+              itemAspectRatio: 1,
+              initialIndex: 48,
+              itemBuilder: item,
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('Card 48'), findsNothing);
+    await tester.sendKeyEvent(_down);
+    await tester.sendKeyEvent(_up);
+    await tester.pumpAndSettle();
+    expect(find.text('Card 48'), findsOneWidget);
+    expect(_focused, 'controls [0]');
+  });
+
+  testWidgets(
+    'disposing a TV update cancels the transfer and prevents installation',
+    (tester) async {
+      final pending = Completer<File>();
+      late UpdateCancelToken token;
+      var installed = false;
+      await _show(
+        tester,
+        const Size(960, 540),
+        TvUpdateDialog(
+          loadLatest: () async => const AppRelease(
+            version: '99.0.0',
+            name: 'Latest',
+            notes: '',
+            pageUrl: 'https://example.com',
+            downloadUrl: 'https://example.com/update.apk',
+          ),
+          canInstall: () async => true,
+          download: (_, {onStatus, cancelToken}) {
+            token = cancelToken!;
+            return pending.future;
+          },
+          install: (_) async {
+            installed = true;
+          },
+        ),
+      );
+      await _press(tester, _right);
+      await _press(tester, _ok);
+      expect(token.isCancelled, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      expect(token.isCancelled, isTrue);
+      pending.complete(File('test.apk'));
+      await tester.pump();
+      expect(installed, isFalse);
     },
   );
 
@@ -477,6 +587,7 @@ void main() {
     'the update cannot be dismissed during download or installation',
     (tester) async {
       final download = Completer<File>();
+      var attempts = 0;
       final install = Completer<void>();
       var installs = 0;
       await _show(tester, const Size(960, 540), const Scaffold());
@@ -493,7 +604,14 @@ void main() {
               downloadUrl: 'https://example.com/update.apk',
             ),
             canInstall: () async => true,
-            download: (_, {onStatus}) {
+            download: (_, {onStatus, cancelToken}) {
+              if (++attempts == 1) {
+                final pending = Completer<File>();
+                cancelToken!.addListener(
+                  () => pending.completeError(const UpdateCancelledException()),
+                );
+                return pending.future;
+              }
               onStatus!(
                 const UpdateDownloadProgress(
                   stage: UpdateDownloadStage.downloading,
@@ -513,19 +631,27 @@ void main() {
       await tester.pumpAndSettle();
       await _press(tester, _right);
       await _press(tester, _ok);
+      expect(find.text('Cancel'), findsOneWidget);
+      await _press(tester, _ok);
+      expect(find.text('Download cancelled.'), findsOneWidget);
+      expect(installs, 0);
+      expect(_focused, 'update [1]');
+      await _press(tester, _ok);
       expect(find.text('Downloading 50%'), findsOneWidget);
       expect(find.text('Close'), findsNothing);
-      for (final key in [_left, _right, _back, _ok]) {
+      for (final key in [_left, _right, _back]) {
         await _press(tester, key);
         expect(_focused, 'update [0]');
       }
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('Please wait…'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
       download.complete(File('test.apk'));
       await tester.pumpAndSettle();
       expect(installs, 1);
       expect(find.text('Installing update…'), findsOneWidget);
+      expect(find.text('Cancel'), findsNothing);
+      await _press(tester, _ok);
       await _press(tester, _back);
       expect(_focused, 'update [0]');
       install.complete();
@@ -709,7 +835,12 @@ void main() {
       await _press(tester, _ok);
       expect(calls, 2);
       expect(find.text('View release'), findsOneWidget);
-      await _press(tester, _back);
+      await tester.sendKeyDownEvent(_back);
+      await tester.sendKeyRepeatEvent(_back);
+      await tester.pumpAndSettle();
+      expect(find.byType(TvUpdateDialog), findsOneWidget);
+      await tester.sendKeyUpEvent(_back);
+      await tester.pumpAndSettle();
       expect(_focused, 'about [0]');
     },
   );

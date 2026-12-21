@@ -242,6 +242,60 @@ void main() {
     });
   });
 
+  group('changelog', () {
+    const notes = '更新 → What’s changed – épisode';
+    final bytes = utf8.encode(
+      jsonEncode([
+        {'body': notes},
+      ]),
+    );
+    test(
+      'binary release assets preserve Unicode without calling the API',
+      () async {
+        final result = await AppUpdate.changelog(
+          client: MockClient((request) async {
+            expect(request.url.path, endsWith('/changelog.json'));
+            return http.Response.bytes(
+              bytes,
+              200,
+              headers: {'content-type': 'application/octet-stream'},
+            );
+          }),
+        );
+        expect(result.single['body'], notes);
+      },
+    );
+
+    test('invalid assets fall back to the releases API', () async {
+      final result = await AppUpdate.changelog(
+        client: MockClient((request) async {
+          if (request.url.host == 'github.com') return http.Response('{}', 200);
+          expect(request.url.host, 'api.github.com');
+          return http.Response.bytes(bytes, 200);
+        }),
+      );
+      expect(result.single['body'], notes);
+    });
+
+    for (final code in [403, 429]) {
+      test(
+        'reports rate limiting when the asset is missing and API returns $code',
+        () async {
+          final client = MockClient(
+            (request) async => http.Response(
+              '',
+              request.url.host == 'github.com' ? 404 : code,
+            ),
+          );
+          await expectLater(
+            AppUpdate.changelog(client: client),
+            throwsA(predicate((e) => e.toString().contains('rate limiting'))),
+          );
+        },
+      );
+    }
+  });
+
   test(
     'download reports first and final bytes and verifies the checksum',
     () async {
@@ -302,6 +356,88 @@ void main() {
       expect(statuses.last.receivedBytes, bytes.length);
     },
   );
+
+  for (final stage in [
+    'checksum request',
+    'installer request',
+    'verification',
+  ]) {
+    test(
+      'cancelling during $stage releases the download and cleans up',
+      () async {
+        final temp = await Directory.systemTemp.createTemp(
+          'anigen-update-test-',
+        );
+        addTearDown(() => temp.delete(recursive: true));
+        const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          pathProvider,
+          (call) async => temp.path,
+        );
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(pathProvider, null),
+        );
+
+        final release = AppRelease(
+          version: _release.version,
+          name: _release.name,
+          notes: _release.notes,
+          pageUrl: _release.pageUrl,
+          downloadUrl: _release.downloadUrl,
+          sha256Url: '${_release.downloadUrl}.sha256',
+        );
+        const bytes = [1, 2, 3, 4, 5];
+        final token = UpdateCancelToken();
+        final pending = Completer<http.StreamedResponse>();
+        final requestStarted = Completer<void>();
+        final download = http.runWithClient(
+          () => AppUpdate.download(
+            release,
+            cancelToken: token,
+            onStatus: (status) {
+              if (status.stage == UpdateDownloadStage.verifying) {
+                // Cancel after the file reader has registered its listener.
+                scheduleMicrotask(token.cancel);
+              }
+            },
+          ),
+          () => MockClient.streaming((request, _) async {
+            final checksum = request.url.toString() == release.sha256Url;
+            if (stage ==
+                (checksum ? 'checksum request' : 'installer request')) {
+              requestStarted.complete();
+              return pending.future;
+            }
+            return http.StreamedResponse(
+              Stream.value(
+                checksum ? sha256.convert(bytes).toString().codeUnits : bytes,
+              ),
+              200,
+            );
+          }),
+        );
+        if (stage != 'verification') {
+          await requestStarted.future.timeout(const Duration(seconds: 5));
+          token.cancel();
+        }
+        await expectLater(
+          download.timeout(const Duration(seconds: 5)),
+          throwsA(isA<UpdateCancelledException>()),
+        );
+        if (requestStarted.isCompleted) {
+          pending.complete(http.StreamedResponse(const Stream.empty(), 500));
+        }
+        expect(Directory('${temp.path}/anigen-update').listSync(), isEmpty);
+        final retry = await http.runWithClient(
+          () => AppUpdate.download(_release),
+          () => MockClient((_) async => http.Response.bytes(bytes, 200)),
+        );
+        expect(await retry.readAsBytes(), bytes);
+      },
+    );
+  }
 
   test(
     'download can be cancelled mid-stream, cleans up .part, and allows retry',

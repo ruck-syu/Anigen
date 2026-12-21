@@ -294,6 +294,49 @@ class AppUpdate {
     return parseRelease(json, platform: platform, androidAbis: abis);
   }
 
+  /// Release assets may be served as binary data. Decode the JSON stream
+  /// as UTF-8 regardless of the response Content-Type.
+  static Future<List<dynamic>> changelog({http.Client? client}) async {
+    final httpClient = client ?? http.Client();
+    try {
+      try {
+        final response = await _get(
+          httpClient,
+          Uri.parse('$_releasesUrl/latest/download/changelog.json'),
+        );
+        if (response.statusCode == 200) {
+          final data = jsonDecode(
+            await response.stream.bytesToString().timeout(_timeout),
+          );
+          if (data is List) return data;
+        } else {
+          await response.stream.drain<void>().timeout(_timeout);
+        }
+      } on Exception {
+        // Older releases may lack an asset or contain an invalid manifest.
+      }
+      final response = await _get(
+        httpClient,
+        Uri.parse(
+          'https://api.github.com/repos/ruck-syu/Anigen/releases?per_page=10',
+        ),
+        headers: const {'Accept': 'application/vnd.github+json'},
+      );
+      if (response.statusCode == 403 || response.statusCode == 429) {
+        throw Exception(
+          'GitHub is rate limiting this network, try again later',
+        );
+      }
+      if (response.statusCode != 200) {
+        throw Exception('github returned ${response.statusCode}');
+      }
+      return jsonDecode(await response.stream.bytesToString().timeout(_timeout))
+          as List;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
   /// The `latest.json` release manifest, or null if it can't be read.
   static Future<Map<String, dynamic>?> _manifest(http.Client client) async {
     try {

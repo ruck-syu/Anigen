@@ -160,6 +160,7 @@ class TvUpdateDialog extends StatefulWidget {
   final Future<File> Function(
     AppRelease, {
     ValueChanged<UpdateDownloadProgress>? onStatus,
+    UpdateCancelToken? cancelToken,
   })
   download;
   final Future<void> Function(File) install;
@@ -173,6 +174,17 @@ class _UpdateDialogState extends State<TvUpdateDialog> {
   String _message = 'Checking for updates…';
   bool _failed = false;
   bool _busy = false;
+  UpdateCancelToken? _cancelToken;
+
+  @override
+  void dispose() {
+    _cancelToken?.cancel();
+    super.dispose();
+  }
+
+  void _cancel() {
+    _cancelToken?.cancel();
+  }
 
   @override
   void initState() {
@@ -211,8 +223,10 @@ class _UpdateDialogState extends State<TvUpdateDialog> {
   Future<void> _install() async {
     if (_busy) return;
     final release = _release!;
+    final token = UpdateCancelToken();
     setState(() {
       _busy = true;
+      if (release.canInstall) _cancelToken = token;
       _message = 'Preparing update…';
     });
     try {
@@ -220,8 +234,10 @@ class _UpdateDialogState extends State<TvUpdateDialog> {
         await openReleasePage(release);
       } else {
         final allowed = await widget.canInstall();
+        if (token.isCancelled) throw const UpdateCancelledException();
         if (!mounted) return;
         if (!allowed) {
+          _cancelToken = null;
           setState(
             () => _message =
                 'Allow Anigen to install apps, then select Update again.',
@@ -231,8 +247,9 @@ class _UpdateDialogState extends State<TvUpdateDialog> {
         }
         final file = await widget.download(
           release,
+          cancelToken: token,
           onStatus: (progress) {
-            if (!mounted) return;
+            if (!mounted || token.isCancelled) return;
             final fraction = progress.fraction;
             setState(
               () => _message = switch (progress.stage) {
@@ -248,7 +265,11 @@ class _UpdateDialogState extends State<TvUpdateDialog> {
           },
         );
         if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
-        setState(() => _message = 'Installing update…');
+        if (token.isCancelled) throw const UpdateCancelledException();
+        setState(() {
+          _cancelToken = null;
+          _message = 'Installing update…';
+        });
         await WidgetsBinding.instance.endOfFrame.timeout(
           const Duration(milliseconds: 300),
           onTimeout: () {},
@@ -259,11 +280,14 @@ class _UpdateDialogState extends State<TvUpdateDialog> {
       if (mounted && ModalRoute.isCurrentOf(context) == true) {
         Navigator.pop(context);
       }
+    } on UpdateCancelledException {
+      if (mounted) setState(() => _message = 'Download cancelled.');
     } catch (_) {
       if (mounted) {
         setState(() => _message = 'Update failed. Please try again.');
       }
     } finally {
+      _cancelToken = null;
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -299,10 +323,14 @@ class _UpdateDialogState extends State<TvUpdateDialog> {
                         itemKey: (i) => _busy || i == 1 ? 'action' : 'close',
                         itemBuilder: (_, i, node) => _busy
                             ? TvButton(
-                                label: 'Please wait…',
-                                icon: Icons.hourglass_top_rounded,
+                                label: _cancelToken == null
+                                    ? 'Please wait…'
+                                    : 'Cancel',
+                                icon: _cancelToken == null
+                                    ? Icons.hourglass_top_rounded
+                                    : Icons.close_rounded,
                                 focusNode: node,
-                                onSelect: () {},
+                                onSelect: _cancel,
                               )
                             : i == 0
                             ? TvButton(

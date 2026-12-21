@@ -84,6 +84,8 @@ class MainActivity : FlutterActivity() {
                 return
             } catch (_: ActivityNotFoundException) {
                 // Some TV devices only expose a broader settings screen.
+            } catch (_: SecurityException) {
+                // An OEM may restrict the specific activity to system apps.
             }
         }
     }

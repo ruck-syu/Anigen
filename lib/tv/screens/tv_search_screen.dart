@@ -14,7 +14,8 @@ import 'package:anigen/tv/widgets/tv_row.dart';
 import 'package:anigen/widgets/title_cards.dart' show titleFromAnilist;
 
 class TvSearchScreen extends StatefulWidget {
-  const TvSearchScreen({super.key, this.provider});
+  const TvSearchScreen({super.key, this.provider, this.rowsKey});
+  final GlobalKey<TvRowsState>? rowsKey;
   final AniListProvider? provider;
 
   @override
@@ -172,6 +173,7 @@ class _TvSearchScreenState extends State<TvSearchScreen> {
       child: Stack(
         children: [
           TvRows(
+            key: widget.rowsKey,
             rows: [
               TvRow(id: 'search', count: 1, columns: 1, itemBuilder: _field),
               if (query.isEmpty && _recent.isNotEmpty)
