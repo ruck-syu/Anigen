@@ -92,6 +92,7 @@ void main() {
 
   for (final (name, size, platform) in [
     ('phone', const Size(320, 640), TargetPlatform.android),
+    ('Android tablet', const Size(600, 960), TargetPlatform.android),
     ('portrait tablet', const Size(820, 1180), TargetPlatform.iOS),
     ('landscape tablet', const Size(1180, 820), TargetPlatform.iOS),
     ('macOS', const Size(1440, 900), TargetPlatform.macOS),
@@ -133,7 +134,7 @@ void main() {
         }
         expect(find.text('Anigen'), findsNothing);
         final home = tester.getCenter(find.text('Home'));
-        if (platform == TargetPlatform.macOS) {
+        if (platform == TargetPlatform.macOS || name.endsWith('tablet')) {
           final glass = tester.getRect(find.byType(BackdropFilter));
           expect(glass.center.dy, closeTo(size.height / 2, 1));
           expect(glass.left, greaterThan(0));
@@ -170,7 +171,7 @@ void main() {
           'Favourites',
         ]);
         final appBar = find.byType(AppBar);
-        final gutter = pageGutter(size.width);
+        final gutter = pageGutter(tester.getSize(appBar).width);
         expect(
           tester.widget<AppBar>(appBar).actionsPadding,
           EdgeInsetsDirectional.only(end: gutter),

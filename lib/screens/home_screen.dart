@@ -287,11 +287,12 @@ class _HomeScreenState extends State<HomeScreen>
     final navigation = _Navigation(
       index: _index,
       onSelect: _selectTab,
-      layout: platform == TargetPlatform.macOS
-          ? _Layout.floatingRail
-          : useTopBar
-          ? _Layout.top
-          : _Layout.rail,
+      layout: switch (platform) {
+        TargetPlatform.android ||
+        TargetPlatform.iOS ||
+        TargetPlatform.macOS => _Layout.floatingRail,
+        _ => useTopBar ? _Layout.top : _Layout.rail,
+      },
     );
     return Scaffold(
       resizeToAvoidBottomInset: false,
