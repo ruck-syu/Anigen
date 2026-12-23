@@ -71,7 +71,7 @@ class TvRowsState extends State<TvRows> {
   final _nodes = <String, List<FocusNode>>{};
   final _last = <String, ({int index, Object? key})>{};
   final _strips = <String, ScrollController>{};
-  final _grids = <String, GlobalKey>{};
+  final _slivers = <String, GlobalKey>{};
   final _vertical = ScrollController();
   bool _restore = false;
   String? _active;
@@ -131,14 +131,16 @@ class TvRowsState extends State<TvRows> {
         _nodes.remove(id);
         _last.remove(id);
         _strips.remove(id)?.dispose();
-        _grids.remove(id);
+        _slivers.remove(id);
         if (_active == id) _restore = true;
       }
     }
     for (final row in rows) {
       final id = row.id;
       if (row.itemWidth != null) _strips.putIfAbsent(id, ScrollController.new);
-      if (row._lazyGrid) _grids.putIfAbsent(id, GlobalKey.new);
+      if (row._lazyGrid || row.itemWidth != null) {
+        _slivers.putIfAbsent(id, GlobalKey.new);
+      }
       final nodes = _nodes.putIfAbsent(id, () => []);
       final last = _last[id];
       if (last != null) {
@@ -209,12 +211,19 @@ class TvRowsState extends State<TvRows> {
     _last[row.id] = (index: i, key: row.itemKey?.call(i));
     if (node.parent == null) {
       final strip = _strips[row.id];
-      if (strip != null && strip.hasClients) {
+      final detachedStrip = strip != null && !strip.hasClients;
+      if (detachedStrip) {
+        // Reattach a distant shelf before resolving its horizontal slot.
+        final sliver =
+            _slivers[row.id]!.currentContext!.findRenderObject()!
+                as RenderSliver;
+        _jump(_vertical, sliver.constraints.precedingScrollExtent);
+      } else if (strip != null) {
         final extent = row.itemWidth!(context) + TvStyle.gutter;
         _jump(strip, i * extent);
       } else if (row._lazyGrid) {
         final grid =
-            _grids[row.id]!.currentContext!.findRenderObject()!
+            _slivers[row.id]!.currentContext!.findRenderObject()!
                 as RenderSliverGrid;
         final layout = grid.gridDelegate.getLayout(grid.constraints);
         _jump(
@@ -229,8 +238,11 @@ class TvRowsState extends State<TvRows> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _pending != node) return;
         _pending = null;
-        if (node.parent != null && !_restore && _scope!.hasFocus) {
+        if (_restore || !_scope!.hasFocus) return;
+        if (node.parent != null) {
           node.requestFocus();
+        } else if (detachedStrip && strip.hasClients) {
+          _focus(_rows.firstWhere((r) => r.id == row.id), i);
         }
       });
       return;
@@ -325,6 +337,7 @@ class TvRowsState extends State<TvRows> {
     onKeyEvent: _move,
     child: CustomScrollView(
       controller: _vertical,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(120),
       physics: const NeverScrollableScrollPhysics(),
       slivers: [
         for (final row in _rows) ...[
@@ -354,7 +367,7 @@ class TvRowsState extends State<TvRows> {
       return SliverPadding(
         padding: const EdgeInsets.all(gap),
         sliver: SliverGrid.builder(
-          key: _grids[row.id],
+          key: _slivers[row.id],
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns!,
             crossAxisSpacing: gap,
@@ -369,23 +382,33 @@ class TvRowsState extends State<TvRows> {
     }
     final width = row.itemWidth?.call(context);
     if (width != null) {
-      return SliverToBoxAdapter(
-        child: SizedBox(
-          height: width / row.itemAspectRatio! + gap * 2,
-          child: ListView.builder(
-            controller: _strips[row.id],
-            scrollDirection: Axis.horizontal,
-            physics: const NeverScrollableScrollPhysics(),
-            padding: const EdgeInsets.only(left: gap, top: gap, bottom: gap),
-            scrollCacheExtent: ScrollCacheExtent.pixels(width * 1.5),
-            itemExtent: width + gap,
-            itemCount: row.count,
-            itemBuilder: (context, i) => Padding(
-              padding: const EdgeInsets.only(right: gap),
-              child: item(context, i),
-            ),
-          ),
+      final height = width / row.itemAspectRatio! + gap * 2;
+      final strip = ListView.builder(
+        key: PageStorageKey(row.id),
+        controller: _strips[row.id],
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.only(left: gap, top: gap, bottom: gap),
+        scrollCacheExtent: ScrollCacheExtent.pixels(width * .5),
+        itemExtent: width + gap,
+        itemCount: row.count,
+        itemBuilder: (context, i) => Padding(
+          padding: const EdgeInsets.only(right: gap),
+          child: item(context, i),
         ),
+      );
+      // SliverToBoxAdapter lays out even distant rows. Keep their extent but
+      // release the horizontal viewport and its live ImageStream listeners.
+      return SliverLayoutBuilder(
+        key: _slivers[row.id],
+        builder: (context, constraints) {
+          final cached =
+              constraints.remainingCacheExtent > 0 &&
+              constraints.scrollOffset + constraints.cacheOrigin < height;
+          return SliverToBoxAdapter(
+            child: SizedBox(height: height, child: cached ? strip : null),
+          );
+        },
       );
     }
     return SliverToBoxAdapter(

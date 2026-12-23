@@ -22,85 +22,112 @@ class TvBillboard extends StatelessWidget {
       ...?details?.genres.take(3),
     ];
     final description = details?.description ?? caption;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        HeroArtwork(
-          banner: details?.banner,
-          cover: details?.image ?? title.image,
-          wide: true,
-          resizeToWidth: true,
-        ),
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Color(0xa008080b),
-                Color(0x8f08080b),
-                Colors.transparent,
-              ],
-              stops: [0, .48, .86],
+    return RepaintBoundary(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          HeroArtwork(
+            banner: details?.banner,
+            cover: details?.image ?? title.image,
+            wide: true,
+            resizeToWidth: true,
+            artOnly: true,
+          ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  crust,
+                  Color(0xed08080b),
+                  Color(0xb008080b),
+                  Color(0x0008080b),
+                ],
+                stops: [0, .30, .63, .90],
+              ),
             ),
           ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            TvStyle.gutter,
-            TvStyle.vertical,
-            TvStyle.horizontal,
-            0,
-          ),
-          child: FractionallySizedBox(
-            widthFactor: .71,
-            alignment: Alignment.centerLeft,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              spacing: 9,
-              children: [
-                Text(
-                  details?.title ?? title.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.headlineLarge,
+          const Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 56,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x0008080b), crust],
                 ),
-                if (meta.isNotEmpty || score != null)
-                  Row(
-                    children: [
-                      if (score != null) ...[
-                        const Icon(Icons.star_rounded, color: gold, size: 22),
-                        Text(
-                          ' ${score.toStringAsFixed(1)}   ',
-                          style: const TextStyle(
-                            fontFamily: mono,
-                            color: gold,
-                            fontSize: 16,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              TvStyle.gutter,
+              TvStyle.vertical,
+              TvStyle.horizontal,
+              12,
+            ),
+            child: FractionallySizedBox(
+              widthFactor: .66,
+              alignment: Alignment.centerLeft,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(
+                    details?.title ?? title.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.headlineLarge,
+                  ),
+                  if (meta.isNotEmpty || score != null)
+                    Row(
+                      children: [
+                        if (score != null) ...[
+                          const Icon(Icons.star_rounded, color: gold, size: 22),
+                          const SizedBox(width: 4),
+                          Text(
+                            score.toStringAsFixed(1),
+                            style: const TextStyle(
+                              fontFamily: mono,
+                              color: gold,
+                              fontSize: 16,
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                        ],
+                        Expanded(
+                          child: Text(
+                            meta.join('  ·  '),
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       ],
-                      Expanded(
-                        child: Text(
-                          meta.join('  ·  '),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                    ),
+                  if (description != null)
+                    Flexible(
+                      child: Text(
+                        description.replaceAll(RegExp(r'\s+'), ' '),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TvStyle.detail.copyWith(
+                          color: const Color(0xffe1e1e8),
                         ),
                       ),
-                    ],
-                  ),
-                if (description != null)
-                  Flexible(
-                    child: Text(
-                      description.replaceAll(RegExp(r'\s+'), ' '),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TvStyle.detail.copyWith(color: Colors.white70),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

@@ -32,7 +32,7 @@ TvRow posterRow({
       : TvPosterCard.landscapeRatio,
   itemWidth: columns == null
       ? (context) {
-          final width = (MediaQuery.sizeOf(context).height * .24).clamp(
+          final width = (MediaQuery.sizeOf(context).height * .25).clamp(
             120.0,
             162.0,
           );
@@ -69,10 +69,13 @@ TvRow retryRow(String message, VoidCallback retry) => TvRow(
 );
 
 /// The grid adjusts the number of posters instead of stretching the last row.
-int posterColumns(BuildContext context, {bool landscape = false}) =>
-    ((MediaQuery.sizeOf(context).width - 162) / (landscape ? 260 : 150))
-        .floor()
-        .clamp(1, 10);
+int posterColumns(BuildContext context, {bool landscape = false}) {
+  // The first card starts one gutter after the rail. Each additional card
+  // needs its own gutter, so count the leading gutter in the stride.
+  final width =
+      MediaQuery.sizeOf(context).width - TvStyle.railWidth - TvStyle.horizontal;
+  return (width / (landscape ? 260 : 150)).floor().clamp(1, 10);
+}
 
 class TvSectionPage extends StatelessWidget {
   const TvSectionPage({super.key, required this.title, required this.child});
@@ -83,13 +86,13 @@ class TvSectionPage extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(
       top: TvStyle.vertical,
-      right: TvStyle.horizontal - TvStyle.gutter,
+      right: TvStyle.rowInset,
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.only(left: TvStyle.gutter, bottom: 16),
+          padding: const EdgeInsets.only(left: TvStyle.gutter, bottom: 8),
           child: Text(title, style: Theme.of(context).textTheme.headlineMedium),
         ),
         Expanded(child: child),
@@ -107,7 +110,7 @@ class TvSkeleton extends StatelessWidget {
       for (var i = 0; i < 5; i++)
         const Expanded(
           child: AspectRatio(
-            aspectRatio: .72,
+            aspectRatio: TvPosterCard.portraitRatio,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: panel,

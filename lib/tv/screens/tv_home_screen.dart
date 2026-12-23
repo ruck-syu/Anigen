@@ -145,7 +145,6 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
           title: 'Loading anime…',
           itemBuilder: (_, _, node) => TvFocusable(
             focusNode: node,
-            scale: 1.01,
             onSelect: () {},
             child: const TvSkeleton(),
           ),
@@ -158,7 +157,7 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       SizedBox(
-        height: MediaQuery.sizeOf(context).height * .40,
+        height: MediaQuery.sizeOf(context).height * TvStyle.billboardFraction,
         child: ValueListenableBuilder(
           valueListenable: _billboard,
           builder: (context, billboard, _) =>
@@ -181,9 +180,7 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
       ),
       Expanded(
         child: Padding(
-          padding: const EdgeInsets.only(
-            right: TvStyle.horizontal - TvStyle.gutter,
-          ),
+          padding: const EdgeInsets.only(right: TvStyle.rowInset),
           child: ListenableBuilder(
             listenable: whileTvVisible(context, _library),
             builder: (_, _) => TvRows(rows: _rows()),

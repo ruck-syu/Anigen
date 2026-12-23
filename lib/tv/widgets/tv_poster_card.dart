@@ -15,6 +15,7 @@ class TvPosterCard extends StatelessWidget {
     this.banner,
   });
 
+  static const _focusScale = 1.06;
   static const portraitRatio = .69;
   static const landscapeRatio = 1.65;
 
@@ -31,6 +32,7 @@ class TvPosterCard extends StatelessWidget {
     final url = banner ?? title.image;
     return TvFocusable(
       focusNode: focusNode,
+      scale: _focusScale,
       onSelect: onSelect,
       child: ClipRRect(
         borderRadius: TvStyle.radius,
@@ -39,26 +41,36 @@ class TvPosterCard extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              const ColoredBox(color: panel),
-              if (url != null && url.isNotEmpty) _PosterImage(url: url),
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0xF208080B)],
-                    stops: [.4, 1],
+              if (url != null && url.isNotEmpty) ...[
+                _PosterImage(url: url),
+                const Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 98,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Color(0x0008080B), Color(0xB808080B), crust],
+                        stops: [0, .48, 1],
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ] else
+                const ColoredBox(color: panel),
               if (landscape)
                 const Positioned(
                   left: 10,
                   top: 10,
-                  child: Icon(
-                    Icons.play_circle_fill_rounded,
-                    size: 30,
-                    shadows: [Shadow(blurRadius: 8)],
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0x8808080B),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(Icons.play_circle_fill_rounded, size: 30),
                   ),
                 ),
               Positioned(
@@ -73,8 +85,8 @@ class TvPosterCard extends StatelessWidget {
                       maxLines: landscape ? 1 : 2,
                       overflow: TextOverflow.ellipsis,
                       style: TvStyle.label.copyWith(
-                        height: 1.18,
-                        shadows: const [Shadow(blurRadius: 6)],
+                        height: 1.16,
+                        letterSpacing: -.35,
                       ),
                     ),
                     if (landscape)
@@ -114,7 +126,9 @@ class _PosterImage extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, size) => Image(
         image: ResizeImage.resizeIfNeeded(
-          (size.maxWidth * MediaQuery.devicePixelRatioOf(context) * 1.06)
+          (size.maxWidth *
+                  MediaQuery.devicePixelRatioOf(context) *
+                  TvPosterCard._focusScale)
               .ceil(),
           null,
           CachedArtwork(url),
@@ -122,8 +136,12 @@ class _PosterImage extends StatelessWidget {
         fit: BoxFit.cover,
         alignment: const Alignment(0, -.55),
         excludeFromSemantics: true,
-        errorBuilder: (_, _, _) =>
-            const Center(child: Icon(Icons.movie_outlined, color: muted)),
+        frameBuilder: (_, child, frame, _) =>
+            frame == null ? const ColoredBox(color: panel) : child,
+        errorBuilder: (_, _, _) => const ColoredBox(
+          color: panel,
+          child: Center(child: Icon(Icons.movie_outlined, color: muted)),
+        ),
       ),
     );
   }

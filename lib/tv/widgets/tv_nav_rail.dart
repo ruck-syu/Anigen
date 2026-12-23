@@ -76,80 +76,82 @@ class TvNavRailState extends State<TvNavRail> {
         setState(() => _expanded = value);
         widget.onFocusChange(value);
       },
-      child: ColoredBox(
-        color: _expanded ? const Color(0xfa101014) : crust,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            TvStyle.horizontal,
-            TvStyle.vertical,
-            16,
-            TvStyle.vertical,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Padding(
-                padding: EdgeInsets.only(left: 9),
-                child: AnigenLogo(size: 34),
-              ),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  spacing: TvStyle.gap,
-                  children: [
-                    for (final section in TvSection.values)
-                      TvFocusable(
-                        focusNode: _nodes[section.index],
-                        onSelect: () => widget.onEnter(section),
-                        builder: (context, focused) => AnimatedContainer(
-                          duration: TvStyle.duration,
-                          curve: TvStyle.curve,
-                          width: _expanded ? 192 : 50,
-                          height: 50,
-                          decoration: BoxDecoration(
-                            color: focused
-                                ? panel
-                                : widget.selected == section
-                                ? const Color(0xff41141d)
-                                : Colors.transparent,
-                            borderRadius: TvStyle.radius,
-                          ),
-                          child: Row(
-                            children: [
-                              SizedBox(
-                                width: 50,
-                                child: Icon(
-                                  section.icon,
-                                  semanticLabel: _expanded
-                                      ? null
-                                      : section.label,
-                                  size: 26,
-                                  color: focused
-                                      ? Colors.white
-                                      : widget.selected == section
-                                      ? accent
-                                      : muted,
-                                ),
-                              ),
-                              if (_expanded)
-                                Expanded(
-                                  child: Text(
-                                    section.label,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    overflow: TextOverflow.clip,
-                                    style: TvStyle.label,
+      child: SizedBox(
+        width: _expanded ? TvStyle.railExpandedWidth : TvStyle.railWidth,
+        child: ColoredBox(
+          color: _expanded ? mantle : crust,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              TvStyle.railInset,
+              TvStyle.vertical,
+              TvStyle.railEnd,
+              TvStyle.vertical,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(
+                  width: TvStyle.railTile,
+                  child: Center(child: AnigenLogo(size: 26)),
+                ),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    spacing: TvStyle.gap,
+                    children: [
+                      for (final section in TvSection.values)
+                        TvFocusable(
+                          focusNode: _nodes[section.index],
+                          onSelect: () => widget.onEnter(section),
+                          builder: (context, focused) => Container(
+                            height: TvStyle.railTile,
+                            decoration: BoxDecoration(
+                              color: focused
+                                  ? panel
+                                  : widget.selected == section
+                                  ? const Color(0xff41141d)
+                                  : Colors.transparent,
+                              borderRadius: TvStyle.radius,
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: TvStyle.railTile,
+                                  child: Center(
+                                    child: Icon(
+                                      section.icon,
+                                      semanticLabel: _expanded
+                                          ? null
+                                          : section.label,
+                                      size: 24,
+                                      color: focused
+                                          ? Colors.white
+                                          : widget.selected == section
+                                          ? accent
+                                          : muted,
+                                    ),
                                   ),
                                 ),
-                            ],
+                                if (_expanded)
+                                  Expanded(
+                                    child: Text(
+                                      section.label,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.clip,
+                                      style: TvStyle.label,
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 34),
-            ],
+                const SizedBox(height: 26),
+              ],
+            ),
           ),
         ),
       ),

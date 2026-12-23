@@ -25,7 +25,7 @@ class _TvShellState extends State<TvShell> {
     for (final s in TvSection.values) s: FocusScopeNode(debugLabel: s.label),
   };
   final _visited = {TvSection.home};
-  // A rail animation must not rebuild every mounted poster.
+  // Opening the rail must not rebuild every mounted poster.
   final _pages = <TvSection, Widget>{};
   TvSection _section = TvSection.home;
   bool _onRail = false;
@@ -82,7 +82,7 @@ class _TvShellState extends State<TvShell> {
           children: [
             Padding(
               padding: const EdgeInsets.only(
-                left: TvStyle.horizontal + 66,
+                left: TvStyle.railWidth,
                 bottom: TvStyle.vertical,
               ),
               child: IndexedStack(

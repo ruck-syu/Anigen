@@ -183,11 +183,11 @@ class _TvTitleScreenState extends State<TvTitleScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               SizedBox(
-                height: MediaQuery.sizeOf(context).height * .42,
+                height:
+                    MediaQuery.sizeOf(context).height *
+                    TvStyle.billboardFraction,
                 child: Padding(
-                  padding: const EdgeInsets.only(
-                    left: TvStyle.horizontal - TvStyle.gutter,
-                  ),
+                  padding: const EdgeInsets.only(left: TvStyle.rowInset),
                   child: TvBillboard(
                     title: _session.title,
                     info: _session.info,
@@ -213,9 +213,9 @@ class _TvTitleScreenState extends State<TvTitleScreen> {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(
-                    32,
+                    TvStyle.rowInset,
                     0,
-                    32,
+                    TvStyle.rowInset,
                     TvStyle.vertical,
                   ),
                   child: TvRows(
@@ -357,7 +357,6 @@ class _SourcePickerState extends State<_SourcePicker> {
                             ].join(' · ');
                             return TvFocusable(
                               focusNode: node,
-                              scale: 1.025,
                               onSelect: () => Navigator.pop(context, source),
                               child: Container(
                                 decoration: const BoxDecoration(

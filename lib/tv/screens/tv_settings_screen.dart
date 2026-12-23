@@ -83,7 +83,6 @@ class TvSettingsScreen extends StatelessWidget {
                   final (label, value, change) = settings[i];
                   return TvFocusable(
                     focusNode: node,
-                    scale: 1.02,
                     onSelect: change,
                     child: Container(
                       height: 58,

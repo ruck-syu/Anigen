@@ -22,9 +22,11 @@ import 'package:anigen/tv/screens/tv_shell.dart';
 import 'package:anigen/tv/screens/tv_title_screen.dart';
 import 'package:anigen/tv/tv_theme.dart';
 import 'package:anigen/tv/widgets/tv_billboard.dart';
+import 'package:anigen/tv/widgets/tv_nav_rail.dart';
 import 'package:anigen/tv/widgets/tv_poster_card.dart';
 import 'package:anigen/tv/widgets/tv_row.dart';
 import 'package:anigen/widgets/cached_artwork.dart';
+import 'package:anigen/widgets/wordmark.dart';
 
 const _right = LogicalKeyboardKey.arrowRight;
 const _left = LogicalKeyboardKey.arrowLeft;
@@ -188,8 +190,8 @@ void main() {
       );
       final rect = tester.getRect(card);
       expect(rect.right, lessThan(size.width - 48));
-      expect(rect.left, greaterThan(114));
-      expect(rect.top, greaterThan(size.height * .4));
+      expect(rect.left, greaterThan(TvStyle.railWidth));
+      expect(rect.top, greaterThan(size.height * TvStyle.billboardFraction));
       expect(rect.bottom, lessThan(size.height - 27));
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
@@ -309,6 +311,71 @@ void main() {
     );
   }
 
+  testWidgets('rail snaps over a stationary page inside the TV safe area', (
+    tester,
+  ) async {
+    final provider = _Catalogue()..gate.complete();
+    await _show(tester, const Size(960, 540), TvShell(provider: provider));
+    final rail = find.byType(TvNavRail);
+    final home = find.byIcon(Icons.home_rounded);
+    final first = find.byType(TvPosterCard).first;
+    final card = tester.getRect(first);
+    final icon = tester.getRect(home);
+    expect(tester.getSize(rail).width, 88);
+    expect(icon.left, greaterThanOrEqualTo(TvStyle.horizontal));
+    expect(tester.getCenter(find.byType(AnigenLogo)).dx, icon.center.dx);
+    expect(card.left, TvStyle.railWidth + TvStyle.gutter);
+    expect(tester.getTopLeft(find.text('Airing Now')).dx, card.left);
+    await tester.sendKeyEvent(_left);
+    await tester.pump();
+    expect(tester.getSize(rail).width, 208);
+    expect(tester.getRect(home), icon);
+    expect(tester.getRect(first), card);
+    expect(find.text('Settings'), findsOneWidget);
+    await _press(tester, _right);
+    expect(tester.getSize(rail).width, 88);
+    expect(tester.getRect(first), card);
+  });
+
+  testWidgets('two-line billboard title leaves room for three synopsis lines', (
+    tester,
+  ) async {
+    final description = 'Across the sea. ' * 24;
+    await _show(
+      tester,
+      const Size(960, 540),
+      Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.only(left: TvStyle.railWidth),
+          child: SizedBox(
+            height: 540 * TvStyle.billboardFraction,
+            child: TvBillboard(
+              title: _title,
+              info: AniListMedia(
+                id: 1,
+                title: 'The Long Voyage Across the Sea and Back Again',
+                score: 84,
+                genres: const ['Drama', 'Adventure', 'Romance'],
+                description: description,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final synopsis = tester.getRect(find.text(description));
+    expect(synopsis.left, TvStyle.railWidth + TvStyle.gutter);
+    expect(synopsis.height, greaterThanOrEqualTo(60));
+    expect(synopsis.bottom, lessThan(540 * TvStyle.billboardFraction));
+    expect(
+      find.descendant(
+        of: find.byType(TvBillboard),
+        matching: find.byType(RepaintBoundary),
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('shrinking the focused row clamps memory before Down and Up', (
     tester,
   ) async {
@@ -369,7 +436,10 @@ void main() {
           .singleWhere((card) => card.focusNode.hasFocus);
       expect(focused.title.key, selected.key);
       expect(focused.history!.lastEpisode, '2');
-      expect(tester.getRect(find.byWidget(focused)).left, greaterThan(114));
+      expect(
+        tester.getRect(find.byWidget(focused)).left,
+        greaterThan(TvStyle.railWidth),
+      );
       await _press(tester, _down);
       await _press(tester, _up);
       expect(_focused, 'history [0]');
@@ -381,23 +451,93 @@ void main() {
   ) async {
     final provider = _Catalogue()..gate.complete();
     await _show(tester, const Size(960, 540), TvShell(provider: provider));
-    final cards = find.byType(TvPosterCard);
-    expect(cards.evaluate().length, lessThan(6 * 12));
+    final cards = find.byType(TvPosterCard, skipOffstage: false);
+    expect(cards.evaluate().length, lessThanOrEqualTo(14));
     expect(find.text('Airing 11'), findsNothing);
-    await _press(tester, _right);
+    await tester.sendKeyEvent(_right);
+    await tester.pump();
+    expect(_focused, 'Airing Now [1]');
+    expect(tester.binding.transientCallbackCount, 0);
     for (final card in tester.widgetList<TvPosterCard>(cards)) {
-      final container = tester.widget<AnimatedContainer>(
-        find.descendant(
-          of: find.byWidget(card),
-          matching: find.byType(AnimatedContainer),
-        ),
-      );
-      final decoration = container.decoration! as BoxDecoration;
-      expect(
-        decoration.boxShadow,
-        card.focusNode.hasFocus ? isNotEmpty : isNull,
-      );
+      final hasGlow = find
+          .descendant(
+            of: find.byWidget(card),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is DecoratedBox &&
+                  widget.decoration is BoxDecoration &&
+                  (widget.decoration as BoxDecoration).border != null,
+            ),
+          )
+          .evaluate()
+          .isNotEmpty;
+      expect(hasGlow, card.focusNode.hasFocus);
     }
+  });
+
+  testWidgets(
+    'Home releases distant shelves and restores their selected poster',
+    (tester) async {
+      final provider = _Catalogue()..gate.complete();
+      await _show(tester, const Size(960, 540), TvShell(provider: provider));
+      for (var i = 0; i < 10; i++) {
+        await _press(tester, _right);
+      }
+      expect(_focused, 'Airing Now [10]');
+      for (var i = 0; i < 5; i++) {
+        await _press(tester, _down);
+      }
+      expect(_focused, startsWith('Coming Soon ['));
+      expect(find.text('Airing 10', skipOffstage: false), findsNothing);
+      for (var i = 0; i < 5; i++) {
+        await _press(tester, _up);
+      }
+      expect(_focused, 'Airing Now [10]');
+      final focused = tester
+          .widgetList<TvPosterCard>(find.byType(TvPosterCard))
+          .singleWhere((card) => card.focusNode.hasFocus);
+      final rect = tester.getRect(find.byWidget(focused));
+      expect(rect.left, greaterThan(TvStyle.railWidth));
+      expect(rect.right, lessThan(960 - TvStyle.horizontal));
+      expect(rect.bottom, lessThan(540 - TvStyle.vertical));
+    },
+  );
+
+  testWidgets(
+    'rapid Down reaches an unmounted shelf and its requested column',
+    (tester) async {
+      final provider = _Catalogue()..gate.complete();
+      await _show(tester, const Size(960, 540), TvShell(provider: provider));
+      for (final key in [_down, _down, _down, _right, _right]) {
+        await tester.sendKeyEvent(key);
+      }
+      await tester.pumpAndSettle();
+      expect(_focused, 'Popular [2]');
+      expect(
+        tester.getBottomLeft(find.text('Popular 2').last).dy,
+        lessThan(540 - TvStyle.vertical),
+      );
+    },
+  );
+
+  testWidgets('reversing a rapid vertical jump keeps the final shelf visible', (
+    tester,
+  ) async {
+    final provider = _Catalogue()..gate.complete();
+    await _show(tester, const Size(960, 540), TvShell(provider: provider));
+    for (final key in [_down, _down, _down, _up, _up, _up]) {
+      await tester.sendKeyEvent(key);
+    }
+    await tester.pumpAndSettle();
+    expect(_focused, 'Airing Now [0]');
+    expect(
+      tester.getBottomLeft(find.text('Airing 0').last).dy,
+      lessThan(540 - TvStyle.vertical),
+    );
+    expect(
+      tester.getTopLeft(find.text('Airing Now')).dy,
+      greaterThanOrEqualTo(540 * TvStyle.billboardFraction),
+    );
   });
 
   testWidgets(

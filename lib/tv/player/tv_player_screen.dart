@@ -562,7 +562,6 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
         const SizedBox(height: 8),
         TvFocusable(
           focusNode: _scrubber,
-          scale: 1.01,
           onSelect: _play.requestFocus,
           child: Semantics(
             label: 'Seek',

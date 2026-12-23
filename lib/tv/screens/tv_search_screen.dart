@@ -108,7 +108,6 @@ class _TvSearchScreenState extends State<TvSearchScreen> {
 
   Widget _field(BuildContext context, int _, FocusNode node) => TvFocusable(
     focusNode: node,
-    scale: 1.02,
     onSelect: () {
       if (_editor.hasFocus) {
         SystemChannels.textInput.invokeMethod<void>('TextInput.show');
@@ -208,8 +207,8 @@ class _TvSearchScreenState extends State<TvSearchScreen> {
                   (query.isNotEmpty || _recent.isEmpty)))
             Positioned(
               top: 112,
-              left: 16,
-              right: 16,
+              left: TvStyle.gutter,
+              right: TvStyle.gutter,
               child: _loading
                   ? const TvSkeleton()
                   : Text(message, style: TvStyle.detail),

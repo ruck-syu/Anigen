@@ -13,7 +13,7 @@ class TvFocusable extends StatefulWidget {
     this.child,
     this.builder,
     this.radius = TvStyle.radius,
-    this.scale = 1.06,
+    this.scale = 1,
   }) : assert((child == null) != (builder == null));
 
   final FocusNode? focusNode;
@@ -35,12 +35,10 @@ class _TvFocusableState extends State<TvFocusable> {
   void _changed(bool focused) {
     if (_focused == focused) return;
     setState(() => _focused = focused);
+    // Focus notifications arrive between layouts. Snap before painting the
+    // ring so a key repeat cannot leave focus outside the next viewport.
+    if (focused) _reveal();
     widget.onFocusChange?.call(focused);
-    if (focused) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _focused) _reveal();
-      });
-    }
   }
 
   // Like ensureVisible, but leave room for the ring and a peek at neighbours.
@@ -76,65 +74,72 @@ class _TvFocusableState extends State<TvFocusable> {
         position.minScrollExtent,
         position.maxScrollExtent,
       );
-      if (next != offset) {
-        position.animateTo(
-          next,
-          duration: TvStyle.duration,
-          curve: TvStyle.curve,
-        );
-      }
+      // A new remote repeat must never chase an in-flight scroll.
+      if ((next - offset).abs() > .5) position.jumpTo(next);
     }
   }
 
   @override
-  Widget build(BuildContext context) => Actions(
-    actions: {
-      ActivateIntent: CallbackAction<ActivateIntent>(
-        onInvoke: (_) {
-          widget.onSelect();
-          return null;
-        },
-      ),
-    },
-    child: Focus(
-      focusNode: widget.focusNode,
-      autofocus: widget.autofocus,
-      onFocusChange: _changed,
-      child: Semantics(
-        button: true,
-        focused: _focused,
-        onTap: widget.onSelect,
-        child: AnimatedScale(
-          scale: _focused ? widget.scale : 1,
-          duration: TvStyle.duration,
-          curve: TvStyle.curve,
-          child: AnimatedContainer(
-            duration: TvStyle.duration,
-            curve: TvStyle.curve,
-            decoration: BoxDecoration(
-              borderRadius: widget.radius,
-              boxShadow: _focused
-                  ? const [
-                      BoxShadow(
-                        color: TvStyle.glow,
-                        blurRadius: 16,
-                        spreadRadius: 2,
-                      ),
-                    ]
-                  : null,
-            ),
-            foregroundDecoration: BoxDecoration(
-              borderRadius: widget.radius,
-              border: Border.all(
-                color: _focused ? TvStyle.ring : Colors.transparent,
-                width: 2.5,
-                strokeAlign: BorderSide.strokeAlignOutside,
+  Widget build(BuildContext context) {
+    // Keep the content mounted. Only the focused item paints the two strokes.
+    // No ticker or per-control repaint layer on double-buffered TVs.
+    final content = Stack(
+      clipBehavior: Clip.none,
+      fit: StackFit.passthrough,
+      children: [
+        widget.child ?? widget.builder!(context, _focused),
+        if (_focused)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: widget.radius,
+                  border: Border.all(
+                    color: TvStyle.glow,
+                    width: 5,
+                    strokeAlign: BorderSide.strokeAlignOutside,
+                  ),
+                ),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: widget.radius,
+                    border: Border.all(
+                      color: TvStyle.ring,
+                      width: 3,
+                      strokeAlign: BorderSide.strokeAlignOutside,
+                    ),
+                  ),
+                ),
               ),
             ),
-            child: widget.child ?? widget.builder!(context, _focused),
           ),
+      ],
+    );
+    return Actions(
+      actions: {
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            widget.onSelect();
+            return null;
+          },
+        ),
+      },
+      child: Focus(
+        focusNode: widget.focusNode,
+        autofocus: widget.autofocus,
+        onFocusChange: _changed,
+        child: Semantics(
+          button: true,
+          focused: _focused,
+          onTap: widget.onSelect,
+          child: widget.scale == 1
+              ? content
+              : Transform.scale(
+                  scale: _focused ? widget.scale : 1,
+                  child: content,
+                ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
