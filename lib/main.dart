@@ -52,6 +52,12 @@ void main() async {
   );
 
   await TvPlatform.detect();
+  if (TvPlatform.isTv) {
+    // Low-RAM TVs leave swap nearly full once decoded artwork crosses 100 MB.
+    PaintingBinding.instance.imageCache
+      ..maximumSize = 150
+      ..maximumSizeBytes = 40 << 20;
+  }
   final messenger = AnigenApp._messengerKey;
   runApp(
     TvPlatform.isTv
