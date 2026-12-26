@@ -270,6 +270,7 @@ class AppUpdate {
   /// when that file is missing.
   static Future<AppRelease?> latest({
     @visibleForTesting http.Client? client,
+    @visibleForTesting String? platform,
   }) async {
     final httpClient = client ?? http.Client();
     final Map<String, dynamic>? json;
@@ -280,18 +281,20 @@ class AppUpdate {
     }
     if (json == null) return null;
 
-    final abis = Platform.isAndroid
+    final resolvedPlatform =
+        platform ??
+        (Platform.isAndroid
+            ? 'android'
+            : Platform.isWindows
+            ? 'windows'
+            : Platform.isMacOS
+            ? 'macos'
+            : 'other');
+    final abis = resolvedPlatform == 'android'
         ? (await _channel.invokeListMethod<String>('abis') ?? const <String>[])
         : const <String>[];
-    final platform = Platform.isAndroid
-        ? 'android'
-        : Platform.isWindows
-        ? 'windows'
-        : Platform.isMacOS
-        ? 'macos'
-        : 'other';
 
-    return parseRelease(json, platform: platform, androidAbis: abis);
+    return parseRelease(json, platform: resolvedPlatform, androidAbis: abis);
   }
 
   /// Release assets may be served as binary data. Decode the JSON stream

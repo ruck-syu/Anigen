@@ -207,7 +207,7 @@ void main() {
         }
         return http.Response('rate limited', 403);
       });
-      final release = await AppUpdate.latest(client: client);
+      final release = await AppUpdate.latest(client: client, platform: 'macos');
       expect(release?.version, '1.7.0');
       expect(requested.where((u) => u.contains('api.github.com')), isEmpty);
     });
@@ -219,7 +219,7 @@ void main() {
         }
         return http.Response('Not Found', 404);
       });
-      final release = await AppUpdate.latest(client: client);
+      final release = await AppUpdate.latest(client: client, platform: 'macos');
       expect(release?.version, '1.7.0');
     });
 
