@@ -1,8 +1,6 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:anigen/providers/anilist_client.dart';
@@ -663,19 +661,9 @@ class _ChangelogDialogState extends State<_ChangelogDialog> {
 
   static Future<List<({String name, String date, String notes})>>
   _load() async {
-    final response = await http
-        .get(
-          Uri.parse(
-            'https://api.github.com/repos/ruck-syu/Anigen/releases?per_page=10',
-          ),
-          headers: {'Accept': 'application/vnd.github+json'},
-        )
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode != 200) {
-      throw Exception('github returned ${response.statusCode}');
-    }
+    final releases = await AppUpdate.changelog();
     return [
-      for (final raw in jsonDecode(response.body) as List)
+      for (final raw in releases)
         if (raw is Map<String, dynamic> && raw['draft'] != true)
           (
             name: raw['name'] as String? ?? raw['tag_name'] as String? ?? '',

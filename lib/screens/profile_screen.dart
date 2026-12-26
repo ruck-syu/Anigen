@@ -94,13 +94,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
             entriesByStatus[entry.status]?.add(entry);
           }
         }
-        final tabs = ['History', ...statuses.values, 'Favourites', 'Account'];
+        final tabs = ['Account', 'History', ...statuses.values, 'Favourites'];
         return DefaultTabController(
           key: ValueKey(signedIn),
           length: tabs.length,
+          initialIndex: tabs.indexOf('History'),
           child: Scaffold(
             appBar: AppBar(
               titleSpacing: padding,
+              actionsPadding: EdgeInsetsDirectional.only(end: padding),
               title: Text(
                 'My list',
                 style: Theme.of(context).textTheme.headlineMedium,
@@ -130,35 +132,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             body: TabBarView(
               children: [
-                _History(entries: history),
-                for (final entries in entriesByStatus.values)
-                  AniListEntryGrid(entries: entries),
-                if (favourites.isEmpty)
-                  const _LibraryEmpty(
-                    icon: Icons.favorite_border_rounded,
-                    message: 'Tap the heart on a show to save it here.',
-                  )
-                else
-                  GridView.builder(
-                    padding: EdgeInsets.fromLTRB(
-                      padding,
-                      20,
-                      padding,
-                      bottomInset(context) + 24,
-                    ),
-                    gridDelegate: posterGrid(context, width, padding),
-                    itemCount: favourites.length,
-                    itemBuilder: (context, index) {
-                      final title = favourites[index];
-                      return PosterCard(
-                        title: title.title,
-                        image: title.image,
-                        width: double.infinity,
-                        onTap: () => openTitle(context, title),
-                        onLongPress: () => _library.toggleFavourite(title),
-                      );
-                    },
-                  ),
                 ListView(
                   children: [
                     if (signedIn)
@@ -205,6 +178,35 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     SizedBox(height: bottomInset(context) + 24),
                   ],
                 ),
+                _History(entries: history),
+                for (final entries in entriesByStatus.values)
+                  AniListEntryGrid(entries: entries),
+                if (favourites.isEmpty)
+                  const _LibraryEmpty(
+                    icon: Icons.favorite_border_rounded,
+                    message: 'Tap the heart on a show to save it here.',
+                  )
+                else
+                  GridView.builder(
+                    padding: EdgeInsets.fromLTRB(
+                      padding,
+                      20,
+                      padding,
+                      bottomInset(context) + 24,
+                    ),
+                    gridDelegate: posterGrid(context, width, padding),
+                    itemCount: favourites.length,
+                    itemBuilder: (context, index) {
+                      final title = favourites[index];
+                      return PosterCard(
+                        title: title.title,
+                        image: title.image,
+                        width: double.infinity,
+                        onTap: () => openTitle(context, title),
+                        onLongPress: () => _library.toggleFavourite(title),
+                      );
+                    },
+                  ),
               ],
             ),
           ),

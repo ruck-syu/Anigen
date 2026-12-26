@@ -1,8 +1,12 @@
 package com.example.anigen
 
 import android.app.PendingIntent
+import android.app.UiModeManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,6 +32,11 @@ class MainActivity : FlutterActivity() {
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "isTv" -> result.success(runCatching {
+                        getSystemService(UiModeManager::class.java)?.currentModeType ==
+                            Configuration.UI_MODE_TYPE_TELEVISION ||
+                            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                    }.getOrDefault(false))
                     "abis" -> result.success(Build.SUPPORTED_ABIS.toList())
                     "takePendingInstallFailure" -> {
                         dartListener = Any()
@@ -40,14 +49,7 @@ class MainActivity : FlutterActivity() {
                             packageManager.canRequestPackageInstalls()
                     )
                     "openInstallSettings" -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:$packageName")
-                                )
-                            )
-                        }
+                        openInstallSettings()
                         result.success(null)
                     }
                     "install" -> {
@@ -64,6 +66,26 @@ class MainActivity : FlutterActivity() {
                     }
                     else -> result.notImplemented()
                 }
+            }
+        }
+    }
+
+    private fun openInstallSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val intents = listOf(
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES),
+            Intent(Settings.ACTION_SECURITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        for (intent in intents) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Some TV devices only expose a broader settings screen.
+            } catch (_: SecurityException) {
+                // An OEM may restrict the specific activity to system apps.
             }
         }
     }

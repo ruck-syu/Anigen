@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -61,6 +62,56 @@ class UpdateDownloadProgress {
       totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
 }
 
+/// Thrown when the user cancels an in-progress update download.
+class UpdateCancelledException implements Exception {
+  const UpdateCancelledException();
+
+  @override
+  String toString() => 'update download cancelled';
+}
+
+/// Cooperative cancellation handle for [AppUpdate.download].
+class UpdateCancelToken {
+  bool _cancelled = false;
+  final List<void Function()> _listeners = [];
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    final callbacks = List<void Function()>.of(_listeners);
+    _listeners.clear();
+    for (final cb in callbacks) {
+      try {
+        cb();
+      } catch (_) {}
+    }
+  }
+
+  void addListener(void Function() listener) {
+    if (_cancelled) {
+      listener();
+      return;
+    }
+    _listeners.add(listener);
+  }
+
+  void removeListener(void Function() listener) {
+    _listeners.remove(listener);
+  }
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? value;
+
+  @override
+  void add(Digest data) => value = data;
+
+  @override
+  void close() {}
+}
+
 typedef _ShellExecuteWNative =
     IntPtr Function(
       IntPtr hwnd,
@@ -84,6 +135,12 @@ typedef _ShellExecuteWDart =
 /// asset (SHA-256 when published), and installs it in place on Android,
 /// Windows, and macOS.
 class AppUpdate {
+  /// Published by the release workflow on every release. Served from a
+  /// release download link, so GitHub's 60-an-hour API limit doesn't apply.
+  static const _manifestUrl =
+      'https://github.com/ruck-syu/Anigen/releases/latest/download/latest.json';
+
+  /// Fallback for releases made before `latest.json` existed.
   static const _latestUrl =
       'https://api.github.com/repos/ruck-syu/Anigen/releases/latest';
   static const _releasesUrl = 'https://github.com/ruck-syu/Anigen/releases';
@@ -209,37 +266,114 @@ class AppUpdate {
   }
 
   /// The latest release, or null if there isn't one for this platform.
-  static Future<AppRelease?> latest() async {
-    final client = http.Client();
-    final Map<String, dynamic> json;
+  /// Reads `latest.json` from the latest release and only asks the GitHub API
+  /// when that file is missing.
+  static Future<AppRelease?> latest({
+    @visibleForTesting http.Client? client,
+    @visibleForTesting String? platform,
+  }) async {
+    final httpClient = client ?? http.Client();
+    final Map<String, dynamic>? json;
     try {
-      final response = await _get(
-        client,
-        Uri.parse(_latestUrl),
-        headers: const {'Accept': 'application/vnd.github+json'},
-      );
-      if (response.statusCode == 404) return null;
-      if (response.statusCode != 200) {
-        throw Exception('github answered ${response.statusCode}');
-      }
-      final body = await response.stream.bytesToString().timeout(_timeout);
-      json = jsonDecode(body) as Map<String, dynamic>;
+      json = await _manifest(httpClient) ?? await _apiRelease(httpClient);
     } finally {
-      client.close();
+      if (client == null) httpClient.close();
     }
+    if (json == null) return null;
 
-    final abis = Platform.isAndroid
+    final resolvedPlatform =
+        platform ??
+        (Platform.isAndroid
+            ? 'android'
+            : Platform.isWindows
+            ? 'windows'
+            : Platform.isMacOS
+            ? 'macos'
+            : 'other');
+    final abis = resolvedPlatform == 'android'
         ? (await _channel.invokeListMethod<String>('abis') ?? const <String>[])
         : const <String>[];
-    final platform = Platform.isAndroid
-        ? 'android'
-        : Platform.isWindows
-        ? 'windows'
-        : Platform.isMacOS
-        ? 'macos'
-        : 'other';
 
-    return parseRelease(json, platform: platform, androidAbis: abis);
+    return parseRelease(json, platform: resolvedPlatform, androidAbis: abis);
+  }
+
+  /// Release assets may be served as binary data. Decode the JSON stream
+  /// as UTF-8 regardless of the response Content-Type.
+  static Future<List<dynamic>> changelog({http.Client? client}) async {
+    final httpClient = client ?? http.Client();
+    try {
+      try {
+        final response = await _get(
+          httpClient,
+          Uri.parse('$_releasesUrl/latest/download/changelog.json'),
+        );
+        if (response.statusCode == 200) {
+          final data = jsonDecode(
+            await response.stream.bytesToString().timeout(_timeout),
+          );
+          if (data is List) return data;
+        } else {
+          await response.stream.drain<void>().timeout(_timeout);
+        }
+      } on Exception {
+        // Older releases may lack an asset or contain an invalid manifest.
+      }
+      final response = await _get(
+        httpClient,
+        Uri.parse(
+          'https://api.github.com/repos/ruck-syu/Anigen/releases?per_page=10',
+        ),
+        headers: const {'Accept': 'application/vnd.github+json'},
+      );
+      if (response.statusCode == 403 || response.statusCode == 429) {
+        throw Exception(
+          'GitHub is rate limiting this network, try again later',
+        );
+      }
+      if (response.statusCode != 200) {
+        throw Exception('github returned ${response.statusCode}');
+      }
+      return jsonDecode(await response.stream.bytesToString().timeout(_timeout))
+          as List;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  /// The `latest.json` release manifest, or null if it can't be read.
+  static Future<Map<String, dynamic>?> _manifest(http.Client client) async {
+    try {
+      final response = await _get(client, Uri.parse(_manifestUrl));
+      if (response.statusCode != 200) {
+        await response.stream.drain<void>().timeout(_timeout);
+        return null;
+      }
+      final body = await response.stream.bytesToString().timeout(_timeout);
+      final json = jsonDecode(body);
+      return json is Map<String, dynamic> && json['tag_name'] is String
+          ? json
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The latest release from the GitHub API, or null if there isn't one.
+  static Future<Map<String, dynamic>?> _apiRelease(http.Client client) async {
+    final response = await _get(
+      client,
+      Uri.parse(_latestUrl),
+      headers: const {'Accept': 'application/vnd.github+json'},
+    );
+    if (response.statusCode == 404) return null;
+    if (response.statusCode == 403 || response.statusCode == 429) {
+      throw Exception('GitHub is rate limiting this network, try again later');
+    }
+    if (response.statusCode != 200) {
+      throw Exception('github answered ${response.statusCode}');
+    }
+    final body = await response.stream.bytesToString().timeout(_timeout);
+    return jsonDecode(body) as Map<String, dynamic>;
   }
 
   /// Parses a GitHub release JSON payload for [platform] (`android`, `windows`,
@@ -330,15 +464,101 @@ class AppUpdate {
     return 'anigen-update.apk';
   }
 
+  static Future<T> _withCancel<T>(
+    Future<T> future,
+    UpdateCancelToken? cancelToken,
+  ) {
+    if (cancelToken == null) return future;
+    if (cancelToken.isCancelled) {
+      future.ignore();
+      return Future<T>.error(const UpdateCancelledException());
+    }
+    final completer = Completer<T>();
+    void onCancel() {
+      if (!completer.isCompleted) {
+        completer.completeError(const UpdateCancelledException());
+      }
+    }
+
+    cancelToken.addListener(onCancel);
+    future.then(
+      (value) {
+        cancelToken.removeListener(onCancel);
+        if (!completer.isCompleted) completer.complete(value);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        cancelToken.removeListener(onCancel);
+        if (!completer.isCompleted) {
+          if (cancelToken.isCancelled) {
+            completer.completeError(const UpdateCancelledException());
+          } else {
+            completer.completeError(error, stackTrace);
+          }
+        }
+      },
+    );
+    return completer.future;
+  }
+
+  static Future<String> _sha256File(
+    File file,
+    UpdateCancelToken? cancelToken,
+  ) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const UpdateCancelledException();
+    }
+    final digestSink = _DigestSink();
+    final input = sha256.startChunkedConversion(digestSink);
+    StreamSubscription<List<int>>? subscription;
+    final done = Completer<void>();
+    void abort() {
+      subscription?.cancel();
+      if (!done.isCompleted) {
+        done.completeError(const UpdateCancelledException());
+      }
+    }
+
+    cancelToken?.addListener(abort);
+    try {
+      subscription = file.openRead().listen(
+        (chunk) {
+          if (cancelToken?.isCancelled == true) {
+            abort();
+            return;
+          }
+          input.add(chunk);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!done.isCompleted) done.completeError(error, stackTrace);
+        },
+        onDone: () {
+          input.close();
+          if (!done.isCompleted) done.complete();
+        },
+        cancelOnError: true,
+      );
+      await done.future;
+      return digestSink.value!.toString();
+    } finally {
+      cancelToken?.removeListener(abort);
+      await subscription?.cancel();
+    }
+  }
+
   /// Downloads [release]'s installer, verifies its size and optional SHA-256
   /// checksum, and returns the local file. [onProgress] reports the download
   /// fraction when the size is known. [onStatus] also reports stages and bytes
-  /// received when the size is unknown.
+  /// received when the size is unknown. Pass [cancelToken] to abort an
+  /// in-progress download cleanly.
   static Future<File> download(
     AppRelease release, {
     void Function(double progress)? onProgress,
     void Function(UpdateDownloadProgress status)? onStatus,
+    UpdateCancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const UpdateCancelledException();
+    }
     final url = _releaseUri(release.downloadUrl);
     if (url == null) throw Exception('invalid update download URL');
     final tempRoot = await getTemporaryDirectory();
@@ -351,7 +571,12 @@ class AppUpdate {
     );
     final part = File('${file.path}.part');
     if (_downloading) throw Exception('an update download is already running');
+    if (cancelToken?.isCancelled == true) {
+      throw const UpdateCancelledException();
+    }
     final client = http.Client();
+    void closeClient() => client.close();
+    cancelToken?.addListener(closeClient);
     _downloading = true;
     try {
       onStatus?.call(
@@ -360,11 +585,13 @@ class AppUpdate {
           totalBytes: release.downloadSize > 0 ? release.downloadSize : 0,
         ),
       );
-      final expectedSha256 = await _expectedSha256(client, release);
-      final response = await _get(
-        client,
-        url,
-        headers: const {'Accept-Encoding': 'identity'},
+      final expectedSha256 = await _withCancel(
+        _expectedSha256(client, release),
+        cancelToken,
+      );
+      final response = await _withCancel(
+        _get(client, url, headers: const {'Accept-Encoding': 'identity'}),
+        cancelToken,
       );
       if (response.statusCode != 200) {
         throw Exception('download failed (${response.statusCode})');
@@ -372,12 +599,13 @@ class AppUpdate {
       final total = release.downloadSize > 0
           ? release.downloadSize
           : response.contentLength ?? 0;
-      final sink = part.openWrite();
+      final raf = await part.open(mode: FileMode.write);
       var received = 0;
       int? lastReportedBytes;
       final statusInterval = Stopwatch()..start();
 
       void reportDownload() {
+        if (cancelToken?.isCancelled == true) return;
         onStatus?.call(
           UpdateDownloadProgress(
             stage: UpdateDownloadStage.downloading,
@@ -390,20 +618,88 @@ class AppUpdate {
       }
 
       try {
-        await sink.addStream(
-          response.stream.timeout(_timeout).map((chunk) {
-            received += chunk.length;
-            if (total > 0) onProgress?.call((received / total).clamp(0.0, 1.0));
-            if (onStatus != null &&
-                (lastReportedBytes == null ||
-                    statusInterval.elapsedMilliseconds >= 50)) {
-              reportDownload();
-            }
-            return chunk;
-          }),
-        );
+        StreamSubscription<List<int>>? subscription;
+        var pendingWrite = Future<void>.value();
+        final done = Completer<void>();
+        void abort() {
+          subscription?.cancel();
+          if (!done.isCompleted) {
+            done.completeError(const UpdateCancelledException());
+          }
+        }
+
+        cancelToken?.addListener(abort);
+        try {
+          subscription = response.stream
+              .timeout(_timeout)
+              .listen(
+                (chunk) {
+                  if (cancelToken?.isCancelled == true) {
+                    abort();
+                    return;
+                  }
+                  subscription?.pause();
+                  pendingWrite = raf
+                      .writeFrom(chunk)
+                      .then<void>((_) {
+                        if (cancelToken?.isCancelled == true) {
+                          abort();
+                          return;
+                        }
+                        received += chunk.length;
+                        if (total > 0) {
+                          onProgress?.call((received / total).clamp(0.0, 1.0));
+                        }
+                        if (onStatus != null &&
+                            (lastReportedBytes == null ||
+                                statusInterval.elapsedMilliseconds >= 50)) {
+                          reportDownload();
+                        }
+                        subscription?.resume();
+                      })
+                      .catchError((Object error, StackTrace stackTrace) {
+                        // A progress callback can also fail while the stream is paused.
+                        if (!done.isCompleted) {
+                          done.completeError(error, stackTrace);
+                        }
+                      });
+                },
+                onError: (Object error, StackTrace stackTrace) {
+                  if (!done.isCompleted) {
+                    if (cancelToken?.isCancelled == true) {
+                      done.completeError(const UpdateCancelledException());
+                    } else {
+                      done.completeError(error, stackTrace);
+                    }
+                  }
+                },
+                onDone: () {
+                  pendingWrite.then(
+                    (_) {
+                      if (!done.isCompleted) done.complete();
+                    },
+                    onError: (Object error, StackTrace stackTrace) {
+                      if (!done.isCompleted) {
+                        done.completeError(error, stackTrace);
+                      }
+                    },
+                  );
+                },
+                cancelOnError: true,
+              );
+          await done.future;
+        } finally {
+          cancelToken?.removeListener(abort);
+          await subscription?.cancel();
+          try {
+            await pendingWrite;
+          } catch (_) {}
+        }
       } finally {
-        await sink.close();
+        await raf.close();
+      }
+      if (cancelToken?.isCancelled == true) {
+        throw const UpdateCancelledException();
       }
       if (onStatus != null && lastReportedBytes != received) reportDownload();
       if (total > 0 && received != total) {
@@ -417,17 +713,28 @@ class AppUpdate {
             totalBytes: total,
           ),
         );
-        final digest = await sha256.bind(part.openRead()).first;
-        if (digest.toString() != expectedSha256) {
+        final digest = await _sha256File(part, cancelToken);
+        if (digest != expectedSha256) {
           throw Exception('checksum did not match the release');
         }
+      }
+      if (cancelToken?.isCancelled == true) {
+        throw const UpdateCancelledException();
       }
       if (await file.exists()) await file.delete();
       return await part.rename(file.path);
     } catch (_) {
-      if (await part.exists()) await part.delete();
+      if (await part.exists()) {
+        try {
+          await part.delete();
+        } catch (_) {}
+      }
+      if (cancelToken?.isCancelled == true) {
+        throw const UpdateCancelledException();
+      }
       rethrow;
     } finally {
+      cancelToken?.removeListener(closeClient);
       client.close();
       _downloading = false;
     }

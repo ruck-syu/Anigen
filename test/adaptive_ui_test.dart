@@ -164,8 +164,27 @@ void main() {
         final listHeader = headerRect('My list');
         expect(listHeader.topLeft, searchHeader.topLeft);
         expect(listHeader.height, searchHeader.height);
-        expect(find.text('History'), findsOneWidget);
-        expect(find.byTooltip('Settings'), findsOneWidget);
+        final tabs = tester.widget<TabBar>(find.byType(TabBar)).tabs;
+        expect(tabs.cast<Tab>().map((tab) => tab.text), [
+          'Account',
+          'History',
+          'Favourites',
+        ]);
+        final appBar = find.byType(AppBar);
+        final gutter = pageGutter(tester.getSize(appBar).width);
+        expect(
+          tester.widget<AppBar>(appBar).actionsPadding,
+          EdgeInsetsDirectional.only(end: gutter),
+        );
+        final settings = tester.getRect(find.byTooltip('Settings'));
+        expect(
+          tester.getRect(appBar).right - settings.right,
+          greaterThanOrEqualTo(gutter),
+        );
+        await tester.tap(find.text('Account'));
+        await tester.pumpAndSettle();
+        expect(find.text('Connect'), findsOneWidget);
+        await tester.ensureVisible(find.text('Favourites'));
         await tester.tap(find.text('Favourites'));
         await tester.pumpAndSettle();
         tester.view.physicalSize = const Size(710, 420);

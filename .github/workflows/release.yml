@@ -158,27 +158,27 @@ jobs:
             property keyPassword "$KEY_PASSWORD"
           } > android/key.properties
 
-      - name: Build APK
-        # 64-bit ARM only. APP_VERSION lets the app compare itself with the
-        # latest release
+      - name: Build ARM APKs
+        # APP_VERSION lets the app compare itself with the latest release.
         run: >-
           flutter build apk --release
-          --target-platform=android-arm64
-          --build-name=$VERSION
-          --build-number=$CODE
-          --dart-define=APP_VERSION=$VERSION
+          --split-per-abi
+          --target-platform=android-arm,android-arm64
+          --build-name="$VERSION"
+          --build-number="$CODE"
+          --dart-define="APP_VERSION=$VERSION"
 
       # The app's updater picks the asset ending in -<abi>.apk
-      - name: Name APK and generate SHA-256 checksum
+      - name: Name APKs and generate SHA-256 checksums
         run: |
           mkdir -p dist
-          apk="Anigen-v$VERSION-arm64-v8a.apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/$apk"
-          cd dist
-          sha256sum "$apk" > "$apk.sha256"
-          ls -la
+          for abi in arm64-v8a armeabi-v7a; do
+            apk="Anigen-v$VERSION-$abi.apk"
+            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "dist/$apk"
+            (cd dist && sha256sum "$apk" > "$apk.sha256")
+          done
 
-      - name: Upload APK
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: android
@@ -338,6 +338,7 @@ jobs:
           ls -la
           for asset in \
             "Anigen-v$VERSION-arm64-v8a.apk" \
+            "Anigen-v$VERSION-armeabi-v7a.apk" \
             "Anigen-v$VERSION-windows-x64-setup.exe" \
             "Anigen-v$VERSION-macos.dmg"; do
             test -s "$asset"
@@ -352,9 +353,28 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Anigen v${{ env.VERSION }}
           body: |
-            **Android:** the `arm64-v8a` APK, for 64-bit phones and tablets. Installed copies can update from settings.
+            **Android and Android TV:** use the `arm64-v8a` APK for 64-bit ARM devices and the `armeabi-v7a` APK for devices running 32-bit Android, including some TV sticks. Installed copies can update from settings.
             **Windows:** run the `setup.exe` (later updates install from inside the app). SmartScreen may warn that the app isn't recognised: choose *More info → Run anyway*.
             **macOS:** open the `.dmg` and drag Anigen to Applications (later updates install from inside the app). The app isn't notarised, so the first time macOS blocks it: open *System Settings → Privacy & Security* and choose *Open Anyway*.
           generate_release_notes: true
           make_latest: true
           files: dist/*
+
+      # The app reads these from releases/latest/download/, which isn't an API
+      # call, so GitHub's 60-requests-an-hour anonymous limit doesn't apply.
+      # They're built after publishing so they carry the generated notes.
+      - name: Publish update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/releases/tags/v$VERSION" | jq '{
+            tag_name, name, html_url, body, published_at,
+            assets: [.assets[] | {name, size, browser_download_url}]
+          }' > latest.json
+          gh api "repos/$REPO/releases?per_page=10" | jq '[
+            .[] | select(.draft | not) | {tag_name, name, published_at, body}
+          ]' > changelog.json
+          jq -e '.tag_name == "v" + env.VERSION and (.assets | length) > 0' latest.json
+          gh release upload "v$VERSION" latest.json changelog.json \
+            --repo "$REPO" --clobber

@@ -4,12 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:anigen/theme.dart';
 import 'package:anigen/models/anilist_media.dart';
 import 'package:anigen/models/anime.dart';
-import 'package:anigen/providers/anilist_provider.dart';
-import 'package:anigen/providers/anime_provider.dart';
-import 'package:anigen/providers/source_matcher.dart';
 import 'package:anigen/services/anilist_account.dart';
 import 'package:anigen/services/library_store.dart';
 import 'package:anigen/services/playback_controller.dart';
+import 'package:anigen/services/title_session.dart';
 import 'package:anigen/widgets/hero_artwork.dart';
 import 'package:anigen/widgets/title_cards.dart';
 
@@ -29,226 +27,40 @@ class TitleScreen extends StatefulWidget {
 }
 
 class _TitleScreenState extends State<TitleScreen> {
-  final _library = LibraryStore.instance;
   final _playback = PlaybackController.instance;
-  final _anilist = AniListProvider();
-  final _episodeQueryController = TextEditingController();
-
-  AniListMedia? _info;
-  Timer? _airingRefresh;
-  List<AniListMedia> _recommendations = [];
-  List<AniListMedia> _seasons = [];
-  LibraryTitle? _source;
-  LibraryTitle? _manualSource;
-  int _sourceRequest = 0;
-  List<Episode>? _episodes;
-  String? _sourceError;
+  late final _session = TitleSession(title: widget.title);
+  List<Episode>? _lastEpisodes;
   bool _descriptionExpanded = false;
-  bool _newestFirst = false;
   int _selectedRange = 0;
-  String _episodeQuery = '';
   _Tab _tab = _Tab.episodes;
 
-  int? get _anilistId => widget.title.anilistId ?? _info?.id;
-
-  int? get _malId => widget.title.malId ?? _info?.malId;
-
-  LibraryTitle get _title => LibraryTitle(
-    title: _info?.title ?? widget.title.title,
-    image: _info?.image ?? widget.title.image ?? _source?.image,
-    animeId: _source?.animeId ?? widget.title.animeId,
-    anilistId: _anilistId,
-    malId: _malId,
-  );
+  LibraryTitle get _title => _session.title;
+  int? get _anilistId => _title.anilistId;
+  AniListMedia? get _info => _session.info;
+  List<AniListMedia> get _seasons => _session.seasons;
+  List<AniListMedia> get _recommendations => _session.recommendations;
+  LibraryTitle? get _source => _session.currentSource;
+  List<Episode>? get _episodes => _session.episodes;
+  String? get _sourceError => _session.sourceError;
+  Episode? get _resumeEpisode => _session.resumeEpisode;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _session.addListener(_resetEpisodeRange);
+    unawaited(_session.load(autoplay: widget.autoplay));
+  }
+
+  void _resetEpisodeRange() {
+    if (identical(_lastEpisodes, _episodes)) return;
+    _lastEpisodes = _episodes;
+    if (_episodes != null) _selectedRange = _session.resumeRangeIndex;
   }
 
   @override
   void dispose() {
-    _airingRefresh?.cancel();
-    _episodeQueryController.dispose();
+    _session.dispose();
     super.dispose();
-  }
-
-  Future<void> _load() async {
-    final anilistId = widget.title.anilistId;
-    final malId = widget.title.malId;
-    // Start independent fetches immediately rather than waiting on getMedia.
-    if (anilistId != null) unawaited(_loadSeasons(anilistId));
-    final hasKnownSource =
-        widget.title.animeId != null ||
-        (malId != null && _library.sourceFor(malId) != null);
-    final knownSourceLoad = hasKnownSource && _sourceRequest == 0
-        ? _resolveSource()
-        : null;
-
-    if (anilistId != null || malId != null) {
-      try {
-        final info = await _anilist.getMedia(id: anilistId, malId: malId);
-        if (mounted && info != null) {
-          setState(() => _info = info);
-          if (info.nextAiringCountdown() != null) {
-            _scheduleAiringRefresh(info.nextAiringAt!);
-          }
-          // The picker can finish before AniList supplies the MAL id.
-          if (malId == null && info.malId != null && _manualSource != null) {
-            _library.setSource(info.malId!, _manualSource!);
-          }
-        }
-      } catch (e) {
-        // The page still works from the title we were given
-      }
-    }
-    if (!mounted) return;
-    if (anilistId == null && _anilistId != null) {
-      unawaited(_loadSeasons(_anilistId!));
-    }
-    if (anilistId != null || malId != null) {
-      unawaited(_loadRecommendations(anilistId: anilistId, malId: malId));
-    }
-    if (knownSourceLoad != null) {
-      await knownSourceLoad;
-    } else if (_sourceRequest == 0) {
-      await _resolveSource();
-    }
-  }
-
-  void _scheduleAiringRefresh(int airingAt) {
-    final remaining = DateTime.fromMillisecondsSinceEpoch(
-      airingAt * 1000,
-    ).difference(DateTime.now());
-    if (remaining <= Duration.zero) return;
-    const minute = Duration(minutes: 1);
-    _airingRefresh = Timer(remaining < minute ? remaining : minute, () {
-      setState(() {});
-      _scheduleAiringRefresh(airingAt);
-    });
-  }
-
-  Future<void> _loadSeasons(int id) async {
-    try {
-      final seasons = await _anilist.getSeasons(id);
-      if (mounted) setState(() => _seasons = seasons);
-    } catch (e) {
-      // Optional section
-    }
-  }
-
-  Future<void> _loadRecommendations({int? anilistId, int? malId}) async {
-    try {
-      final recommendations = await _anilist.getRecommendations(
-        id: anilistId,
-        malId: malId,
-      );
-      if (mounted) {
-        setState(() => _recommendations = recommendations.take(18).toList());
-      }
-    } catch (e) {
-      // Optional section
-    }
-  }
-
-  Future<void> _resolveSource({bool autoplay = true}) async {
-    if (!mounted) return;
-    final request = ++_sourceRequest;
-    setState(() {
-      _sourceError = null;
-      _episodes = null;
-      if (_manualSource != null) _source = _manualSource;
-    });
-    try {
-      // A source picked by hand wins over one remembered from a card
-      final picked =
-          _manualSource ??
-          (_malId != null ? _library.sourceFor(_malId!) : null);
-      final remembered = widget.title.animeId != null ? widget.title : null;
-      var source = picked ?? remembered ?? await _findSource();
-      if (source == null) {
-        throw Exception(
-          "couldn't find a stream for this show, try changing the source",
-        );
-      }
-      var episodes = await AnimeProvider().getEpisodes(
-        source.animeId!,
-        status: _info?.status,
-      );
-
-      // Older versions matched on title alone and could land on another
-      // season. If a remembered source's episode count is clearly off,
-      // look again.
-      final expected = _info?.episodes;
-      if (picked == null &&
-          identical(source, remembered) &&
-          expected != null &&
-          !(_info?.isAiring ?? false) &&
-          (episodes.length - expected).abs() > 1) {
-        final found = await _findSource();
-        if (found != null && found.animeId != source.animeId) {
-          final foundEpisodes = await AnimeProvider().getEpisodes(
-            found.animeId!,
-            status: _info?.status,
-          );
-          if ((foundEpisodes.length - expected).abs() <
-              (episodes.length - expected).abs()) {
-            source = found;
-            episodes = foundEpisodes;
-          }
-        }
-      }
-      if (!mounted || request != _sourceRequest) return;
-      _episodeQueryController.clear();
-      setState(() {
-        _source = source;
-        _episodes = episodes;
-        _episodeQuery = '';
-        final resume = _resumeEpisode;
-        _selectedRange = resume == null
-            ? 0
-            : episodes.indexOf(resume) ~/ _episodeRangeSize(episodes.length);
-      });
-      if (autoplay && widget.autoplay && episodes.isNotEmpty) _play();
-    } catch (e) {
-      if (mounted && request == _sourceRequest) {
-        setState(
-          () => _sourceError = e.toString().replaceFirst('Exception: ', ''),
-        );
-      }
-    }
-  }
-
-  /// Searches hianime for the show under each of its names, and takes the
-  /// result whose title, episode count and format best match AniList's.
-  Future<LibraryTitle?> _findSource() async {
-    final info = _info;
-    final names = {
-      if (info != null) info.title,
-      if (info?.titleRomaji != null) info!.titleRomaji!,
-      widget.title.title,
-    };
-    final matcher = SourceMatcher(
-      names: names,
-      episodes: info?.episodes,
-      format: info?.format,
-      airing: info?.isAiring ?? false,
-    );
-    ({Anime anime, double score})? best;
-    for (final name in names) {
-      final match = matcher.best(await AnimeProvider().search(name));
-      if (match != null && (best == null || match.score > best.score)) {
-        best = match;
-      }
-      if (best != null && best.score >= SourceMatcher.confident) break;
-    }
-    if (best == null) return null;
-    return LibraryTitle(
-      title: best.anime.title,
-      image: best.anime.thumbnail,
-      animeId: best.anime.url,
-    );
   }
 
   Future<void> _changeSource() async {
@@ -256,43 +68,14 @@ class _TitleScreenState extends State<TitleScreen> {
       context: context,
       isScrollControlled: true,
       useRootNavigator: true,
-      builder: (context) => _SourcePicker(initialQuery: _title.title),
+      builder: (context) => _SourcePicker(session: _session),
     );
     if (picked == null || !mounted) return;
-    final source = LibraryTitle(
-      title: picked.title,
-      image: picked.thumbnail,
-      animeId: picked.url,
-    );
-    _manualSource = source;
-    if (_malId != null) _library.setSource(_malId!, source);
-    await _resolveSource(autoplay: false);
-  }
-
-  /// The episode to resume, or the first one.
-  Episode? get _resumeEpisode {
-    final episodes = _episodes;
-    if (episodes == null || episodes.isEmpty) return null;
-    final history = _library.historyFor(_source?.animeId);
-    if (history == null) return episodes.first;
-    final last = episodes.indexWhere((e) => e.number == history.lastEpisode);
-    if (last == -1) return episodes.first;
-    // Finished the last one: move on to the next
-    if ((history.lastProgress?.isWatched ?? false) &&
-        last + 1 < episodes.length) {
-      return episodes[last + 1];
-    }
-    return episodes[last];
-  }
-
-  void _play([Episode? episode]) {
-    final target = episode ?? _resumeEpisode;
-    if (target == null || _episodes == null) return;
-    _playback.play(title: _title, episodes: _episodes!, episode: target);
+    await _session.setSource(picked);
   }
 
   void _toggleFavourite() {
-    final added = _library.toggleFavourite(_title);
+    final added = _session.toggleFavourite();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -323,6 +106,10 @@ class _TitleScreenState extends State<TitleScreen> {
       context: context,
       isScrollControlled: true,
       useRootNavigator: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
       showDragHandle: true,
       builder: (context) => _TrackingSheet(
         title: _title,
@@ -362,7 +149,7 @@ class _TitleScreenState extends State<TitleScreen> {
         surfaceTintColor: Colors.transparent,
       ),
       body: ListenableBuilder(
-        listenable: Listenable.merge([_library, _playback]),
+        listenable: Listenable.merge([_session, _playback]),
         builder: (context, _) => CustomScrollView(
           slivers: [
             SliverToBoxAdapter(child: _buildHeader(width, wide)),
@@ -482,7 +269,7 @@ class _TitleScreenState extends State<TitleScreen> {
   Widget _buildDetails({required bool wide, double? posterWidth}) {
     final theme = Theme.of(context);
     final info = _info;
-    final history = _library.historyFor(_source?.animeId);
+    final history = _session.history;
     final resume = _resumeEpisode;
     final isPlayingThis =
         _playback.title?.animeId != null &&
@@ -598,7 +385,7 @@ class _TitleScreenState extends State<TitleScreen> {
                         ? null
                         : isPlayingThis
                         ? _playback.expand
-                        : () => _play(),
+                        : () => _session.play(),
                     icon: _episodes == null && _sourceError == null
                         ? const SizedBox.square(
                             dimension: 18,
@@ -620,7 +407,7 @@ class _TitleScreenState extends State<TitleScreen> {
                 ),
                 const SizedBox(width: 8),
                 IconButton.filledTonal(
-                  tooltip: _library.isFavourite(_title)
+                  tooltip: _session.isFavourite
                       ? 'Remove from favourites'
                       : 'Add to favourites',
                   onPressed: _toggleFavourite,
@@ -630,7 +417,7 @@ class _TitleScreenState extends State<TitleScreen> {
                     ),
                     fixedSize: const Size.square(48),
                   ),
-                  icon: _library.isFavourite(_title)
+                  icon: _session.isFavourite
                       ? const Icon(Icons.favorite_rounded, color: accent)
                       : const Icon(Icons.favorite_border_rounded),
                 ),
@@ -689,7 +476,8 @@ class _TitleScreenState extends State<TitleScreen> {
             alignment: wide ? WrapAlignment.start : WrapAlignment.center,
             children: [
               TextButton.icon(
-                onPressed: _resolveSource,
+                onPressed: () =>
+                    _session.retrySource(autoplay: widget.autoplay),
                 icon: const Icon(Icons.refresh),
                 label: const Text('Retry'),
               ),
@@ -765,7 +553,7 @@ class _TitleScreenState extends State<TitleScreen> {
                   selected: _tab == _Tab.seasons,
                   onTap: () => setState(() => _tab = _Tab.seasons),
                 ),
-              if (_anilistId != null || _malId != null)
+              if (_anilistId != null || _title.malId != null)
                 _TabLabel(
                   label: 'More like this',
                   selected: _tab == _Tab.moreLikeThis,
@@ -778,89 +566,41 @@ class _TitleScreenState extends State<TitleScreen> {
     );
   }
 
-  static int _episodeRangeSize(int count) => count > 200 ? 100 : 50;
-
-  Widget _buildEpisodeControls(List<Episode> episodes, bool wide) {
-    final rangeSize = _episodeRangeSize(episodes.length);
+  Widget _buildEpisodeRanges(List<Episode> episodes, int rangeSize, bool wide) {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: _maxWidth),
         child: Padding(
           padding: EdgeInsets.fromLTRB(wide ? 32 : 16, 8, wide ? 32 : 16, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: () =>
-                        setState(() => _newestFirst = !_newestFirst),
-                    icon: const Icon(Icons.swap_vert),
-                    label: Text(_newestFirst ? 'Newest' : 'Oldest'),
-                  ),
-                  if (episodes.length > 30) ...[
-                    const SizedBox(width: 12),
-                    Flexible(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 200),
-                        child: TextField(
-                          controller: _episodeQueryController,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          onChanged: (value) =>
-                              setState(() => _episodeQuery = value.trim()),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: 'Jump to ep...',
-                            suffixIcon: _episodeQuery.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: 'Clear episode filter',
-                                    icon: const Icon(Icons.clear),
-                                    onPressed: () {
-                                      _episodeQueryController.clear();
-                                      setState(() => _episodeQuery = '');
-                                    },
-                                  ),
-                          ),
+                  for (
+                    var start = 0;
+                    start < episodes.length;
+                    start += rangeSize
+                  )
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(end: 8),
+                      child: ChoiceChip(
+                        label: Text(
+                          '${episodes[start].number}–'
+                          '${episodes[(start + rangeSize - 1).clamp(0, episodes.length - 1)].number}',
                         ),
+                        selected: start ~/ rangeSize == _selectedRange,
+                        onSelected: (selected) {
+                          if (selected) {
+                            setState(() => _selectedRange = start ~/ rangeSize);
+                          }
+                        },
                       ),
                     ),
-                  ],
                 ],
               ),
-              if (episodes.length > rangeSize && _episodeQuery.isEmpty)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (
-                        var start = 0;
-                        start < episodes.length;
-                        start += rangeSize
-                      )
-                        Padding(
-                          padding: const EdgeInsetsDirectional.only(end: 8),
-                          child: ChoiceChip(
-                            label: Text(
-                              '${episodes[start].number}–'
-                              '${episodes[(start + rangeSize - 1).clamp(0, episodes.length - 1)].number}',
-                            ),
-                            selected: start ~/ rangeSize == _selectedRange,
-                            onSelected: (selected) {
-                              if (selected) {
-                                setState(
-                                  () => _selectedRange = start ~/ rangeSize,
-                                );
-                              }
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
       ),
@@ -868,14 +608,14 @@ class _TitleScreenState extends State<TitleScreen> {
   }
 
   void _showEpisodeActions(List<Episode> episodes, int index) {
-    final title = _title;
-    final number = episodes[index].number;
-    final watched = _library.historyFor(title.animeId)?.episodes;
-    final isWatched = watched?[number]?.isWatched ?? false;
-    final prefix = episodes.take(index + 1).map((episode) => episode.number);
+    final episode = episodes[index];
+    final number = episode.number;
+    final isWatched = _session.progressFor(episode)?.isWatched ?? false;
     final canMarkPrefix =
         index > 0 &&
-        prefix.any((number) => !(watched?[number]?.isWatched ?? false));
+        _session
+            .episodesThrough(episode)
+            .any((item) => !(_session.progressFor(item)?.isWatched ?? false));
 
     showModalBottomSheet<void>(
       context: context,
@@ -889,7 +629,7 @@ class _TitleScreenState extends State<TitleScreen> {
               leading: Icon(isWatched ? Icons.remove_done : Icons.check),
               title: Text(isWatched ? 'Mark as unwatched' : 'Mark as watched'),
               onTap: () {
-                _library.setEpisodeWatched(title, number, watched: !isWatched);
+                _session.setWatched(episode, watched: !isWatched);
                 Navigator.pop(context);
               },
             ),
@@ -898,7 +638,7 @@ class _TitleScreenState extends State<TitleScreen> {
                 leading: const Icon(Icons.done_all),
                 title: Text('Mark up to episode $number watched'),
                 onTap: () {
-                  _library.markEpisodesWatched(title, prefix.toList());
+                  _session.markWatchedThrough(episode);
                   Navigator.pop(context);
                 },
               ),
@@ -931,33 +671,25 @@ class _TitleScreenState extends State<TitleScreen> {
         ),
       ];
     }
-    final history = _library.historyFor(_source?.animeId);
+    final history = _session.history;
     final resume = _resumeEpisode;
     final playing = _playback.title?.animeId == _source?.animeId
         ? _playback.episode?.url
         : null;
-    final rangeSize = _episodeRangeSize(episodes.length);
-    final filtering = _episodeQuery.isNotEmpty;
-    final start = filtering ? 0 : _selectedRange * rangeSize;
-    final end = filtering
-        ? episodes.length
-        : (start + rangeSize).clamp(start, episodes.length);
-    final indices = [
-      for (var index = start; index < end; index++)
-        if (!filtering || episodes[index].number.startsWith(_episodeQuery))
-          index,
-    ];
+    final rangeSize = _session.episodeRangeSize;
+    final start = _selectedRange * rangeSize;
+    final end = (start + rangeSize).clamp(start, episodes.length);
+    final itemCount = end - start;
     Widget tile(int index) {
-      final sourceIndex =
-          indices[_newestFirst ? indices.length - 1 - index : index];
+      final sourceIndex = start + index;
       final episode = episodes[sourceIndex];
       return EpisodeTile(
         episode: episode,
         image: _title.image,
-        progress: history?.episodes[episode.number],
+        progress: _session.progressFor(episode),
         isPlaying: episode.url == playing,
         isResume: playing == null && history != null && episode == resume,
-        onTap: () => _play(episode),
+        onTap: () => _session.play(episode),
         // Avoid overwriting progress for the episode currently playing, which
         // periodic progress saves would immediately undo.
         onLongPress: episode.url == playing
@@ -967,16 +699,11 @@ class _TitleScreenState extends State<TitleScreen> {
     }
 
     return [
-      if (episodes.length > 1)
-        SliverToBoxAdapter(child: _buildEpisodeControls(episodes, wide)),
-      if (indices.isEmpty)
-        const SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.all(32),
-            child: Center(child: Text('No matching episodes')),
-          ),
-        )
-      else if (wide)
+      if (episodes.length > rangeSize)
+        SliverToBoxAdapter(
+          child: _buildEpisodeRanges(episodes, rangeSize, wide),
+        ),
+      if (wide)
         SliverPadding(
           padding: EdgeInsets.symmetric(
             horizontal: width > _maxWidth ? (width - _maxWidth) / 2 + 16 : 16,
@@ -988,13 +715,13 @@ class _TitleScreenState extends State<TitleScreen> {
               crossAxisSpacing: 8,
               mainAxisExtent: EpisodeTile.extent(context),
             ),
-            itemCount: indices.length,
+            itemCount: itemCount,
             itemBuilder: (context, index) => tile(index),
           ),
         )
       else
         SliverList.builder(
-          itemCount: indices.length,
+          itemCount: itemCount,
           itemBuilder: (context, index) => Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: _maxWidth),
@@ -1665,16 +1392,18 @@ class _TabLabel extends StatelessWidget {
 
 /// Lets the user pick which hianime entry plays for this show.
 class _SourcePicker extends StatefulWidget {
-  final String initialQuery;
+  final TitleSession session;
 
-  const _SourcePicker({required this.initialQuery});
+  const _SourcePicker({required this.session});
 
   @override
   State<_SourcePicker> createState() => _SourcePickerState();
 }
 
 class _SourcePickerState extends State<_SourcePicker> {
-  late final _controller = TextEditingController(text: widget.initialQuery);
+  late final _controller = TextEditingController(
+    text: widget.session.title.title,
+  );
   List<Anime>? _results;
   String? _error;
   int _searchId = 0;
@@ -1698,7 +1427,7 @@ class _SourcePickerState extends State<_SourcePicker> {
       _error = null;
     });
     try {
-      final results = await AnimeProvider().search(_controller.text);
+      final results = await widget.session.searchSources(_controller.text);
       if (mounted && id == _searchId) setState(() => _results = results);
     } catch (e) {
       if (mounted && id == _searchId) setState(() => _error = e.toString());

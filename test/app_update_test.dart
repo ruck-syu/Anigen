@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:anigen/services/app_update.dart';
@@ -58,6 +59,18 @@ void main() {
         'browser_download_url':
             'https://github.com/ruck-syu/Anigen/releases/download/v1.7.0/Anigen-v1.7.0-arm64-v8a.apk.sha256',
         'size': 96,
+      },
+      {
+        'name': 'Anigen-v1.7.0-armeabi-v7a.apk',
+        'browser_download_url':
+            'https://github.com/ruck-syu/Anigen/releases/download/v1.7.0/Anigen-v1.7.0-armeabi-v7a.apk',
+        'size': 23000000,
+      },
+      {
+        'name': 'Anigen-v1.7.0-armeabi-v7a.apk.sha256',
+        'browser_download_url':
+            'https://github.com/ruck-syu/Anigen/releases/download/v1.7.0/Anigen-v1.7.0-armeabi-v7a.apk.sha256',
+        'size': 98,
       },
       {
         'name': 'Anigen-v1.7.0-windows-x64-setup.exe',
@@ -124,6 +137,22 @@ void main() {
       },
     );
 
+    test(
+      'selects the 32-bit APK and checksum when only armeabi-v7a is supported',
+      () {
+        final release = AppUpdate.parseRelease(
+          sampleReleaseJson,
+          platform: 'android',
+          androidAbis: ['armeabi-v7a'],
+        );
+        expect(release?.fileName, 'Anigen-v1.7.0-armeabi-v7a.apk');
+        expect(
+          release?.sha256Url,
+          endsWith('/Anigen-v1.7.0-armeabi-v7a.apk.sha256'),
+        );
+      },
+    );
+
     test('still works on older releases without desktop sha256 files', () {
       final legacy = {
         ...sampleReleaseJson,
@@ -162,6 +191,109 @@ void main() {
         isNull,
       );
     });
+  });
+
+  group('AppUpdate.latest', () {
+    const manifestPath =
+        '/ruck-syu/Anigen/releases/latest/download/latest.json';
+    const apiPath = '/repos/ruck-syu/Anigen/releases/latest';
+
+    test('reads latest.json without calling the GitHub API', () async {
+      final requested = <String>[];
+      final client = MockClient((request) async {
+        requested.add(request.url.toString());
+        if (request.url.path == manifestPath) {
+          return http.Response(jsonEncode(sampleReleaseJson), 200);
+        }
+        return http.Response('rate limited', 403);
+      });
+      final release = await AppUpdate.latest(client: client, platform: 'macos');
+      expect(release?.version, '1.7.0');
+      expect(requested.where((u) => u.contains('api.github.com')), isEmpty);
+    });
+
+    test('falls back to the API when latest.json is missing', () async {
+      final client = MockClient((request) async {
+        if (request.url.path == apiPath) {
+          return http.Response(jsonEncode(sampleReleaseJson), 200);
+        }
+        return http.Response('Not Found', 404);
+      });
+      final release = await AppUpdate.latest(client: client, platform: 'macos');
+      expect(release?.version, '1.7.0');
+    });
+
+    test('explains a rate-limited fallback', () async {
+      final client = MockClient(
+        (request) async => request.url.path == apiPath
+            ? http.Response('rate limited', 403)
+            : http.Response('Not Found', 404),
+      );
+      expect(
+        AppUpdate.latest(client: client),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('rate limiting'),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('changelog', () {
+    const notes = '更新 → What’s changed – épisode';
+    final bytes = utf8.encode(
+      jsonEncode([
+        {'body': notes},
+      ]),
+    );
+    test(
+      'binary release assets preserve Unicode without calling the API',
+      () async {
+        final result = await AppUpdate.changelog(
+          client: MockClient((request) async {
+            expect(request.url.path, endsWith('/changelog.json'));
+            return http.Response.bytes(
+              bytes,
+              200,
+              headers: {'content-type': 'application/octet-stream'},
+            );
+          }),
+        );
+        expect(result.single['body'], notes);
+      },
+    );
+
+    test('invalid assets fall back to the releases API', () async {
+      final result = await AppUpdate.changelog(
+        client: MockClient((request) async {
+          if (request.url.host == 'github.com') return http.Response('{}', 200);
+          expect(request.url.host, 'api.github.com');
+          return http.Response.bytes(bytes, 200);
+        }),
+      );
+      expect(result.single['body'], notes);
+    });
+
+    for (final code in [403, 429]) {
+      test(
+        'reports rate limiting when the asset is missing and API returns $code',
+        () async {
+          final client = MockClient(
+            (request) async => http.Response(
+              '',
+              request.url.host == 'github.com' ? 404 : code,
+            ),
+          );
+          await expectLater(
+            AppUpdate.changelog(client: client),
+            throwsA(predicate((e) => e.toString().contains('rate limiting'))),
+          );
+        },
+      );
+    }
   });
 
   test(
@@ -224,6 +356,276 @@ void main() {
       expect(statuses.last.receivedBytes, bytes.length);
     },
   );
+
+  for (final stage in [
+    'checksum request',
+    'installer request',
+    'verification',
+  ]) {
+    test(
+      'cancelling during $stage releases the download and cleans up',
+      () async {
+        final temp = await Directory.systemTemp.createTemp(
+          'anigen-update-test-',
+        );
+        addTearDown(() => temp.delete(recursive: true));
+        const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          pathProvider,
+          (call) async => temp.path,
+        );
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(pathProvider, null),
+        );
+
+        final release = AppRelease(
+          version: _release.version,
+          name: _release.name,
+          notes: _release.notes,
+          pageUrl: _release.pageUrl,
+          downloadUrl: _release.downloadUrl,
+          sha256Url: '${_release.downloadUrl}.sha256',
+        );
+        const bytes = [1, 2, 3, 4, 5];
+        final token = UpdateCancelToken();
+        final pending = Completer<http.StreamedResponse>();
+        final requestStarted = Completer<void>();
+        final download = http.runWithClient(
+          () => AppUpdate.download(
+            release,
+            cancelToken: token,
+            onStatus: (status) {
+              if (status.stage == UpdateDownloadStage.verifying) {
+                // Cancel after the file reader has registered its listener.
+                scheduleMicrotask(token.cancel);
+              }
+            },
+          ),
+          () => MockClient.streaming((request, _) async {
+            final checksum = request.url.toString() == release.sha256Url;
+            if (stage ==
+                (checksum ? 'checksum request' : 'installer request')) {
+              requestStarted.complete();
+              return pending.future;
+            }
+            return http.StreamedResponse(
+              Stream.value(
+                checksum ? sha256.convert(bytes).toString().codeUnits : bytes,
+              ),
+              200,
+            );
+          }),
+        );
+        if (stage != 'verification') {
+          await requestStarted.future.timeout(const Duration(seconds: 5));
+          token.cancel();
+        }
+        await expectLater(
+          download.timeout(const Duration(seconds: 5)),
+          throwsA(isA<UpdateCancelledException>()),
+        );
+        if (requestStarted.isCompleted) {
+          pending.complete(http.StreamedResponse(const Stream.empty(), 500));
+        }
+        expect(Directory('${temp.path}/anigen-update').listSync(), isEmpty);
+        final retry = await http.runWithClient(
+          () => AppUpdate.download(_release),
+          () => MockClient((_) async => http.Response.bytes(bytes, 200)),
+        );
+        expect(await retry.readAsBytes(), bytes);
+      },
+    );
+  }
+
+  test(
+    'download can be cancelled mid-stream, cleans up .part, and allows retry',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('anigen-cancel-test-');
+      addTearDown(() => temp.delete(recursive: true));
+      const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        pathProvider,
+        (call) async => temp.path,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(pathProvider, null));
+
+      final controller = StreamController<List<int>>();
+      final token = UpdateCancelToken();
+      final downloadFuture = http.runWithClient(
+        () => AppUpdate.download(
+          _release,
+          cancelToken: token,
+          onStatus: (status) {
+            if (status.stage == UpdateDownloadStage.downloading) {
+              token.cancel();
+            }
+          },
+        ),
+        () => MockClient.streaming((request, _) async {
+          controller.add([1, 2, 3]);
+          return http.StreamedResponse(
+            controller.stream,
+            200,
+            contentLength: 100,
+          );
+        }),
+      );
+
+      await expectLater(
+        downloadFuture,
+        throwsA(isA<UpdateCancelledException>()),
+      );
+      await controller.close();
+
+      final updateDir = Directory('${temp.path}/anigen-update');
+      expect(
+        updateDir.listSync().where((e) => e.path.endsWith('.part')),
+        isEmpty,
+      );
+
+      // A subsequent download runs cleanly after cancellation.
+      const retryBytes = [9, 8, 7];
+      final retried = await http.runWithClient(
+        () => AppUpdate.download(_release),
+        () => MockClient.streaming(
+          (_, _) async => http.StreamedResponse(
+            Stream.value(retryBytes),
+            200,
+            contentLength: retryBytes.length,
+          ),
+        ),
+      );
+      expect(await retried.readAsBytes(), retryBytes);
+    },
+  );
+
+  test(
+    'throwing progress callbacks release the download and allow retry',
+    () async {
+      final temp = await Directory.systemTemp.createTemp(
+        'anigen-callback-test-',
+      );
+      addTearDown(() => temp.delete(recursive: true));
+      const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        pathProvider,
+        (call) async => temp.path,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(pathProvider, null));
+
+      const bytes = [1, 2, 3];
+      final failure = StateError('progress failed');
+      Future<File> download({bool progress = false, bool status = false}) =>
+          http
+              .runWithClient(
+                () => AppUpdate.download(
+                  _release,
+                  onProgress: progress ? (_) => throw failure : null,
+                  onStatus: (event) {
+                    if (status &&
+                        event.stage == UpdateDownloadStage.downloading) {
+                      throw failure;
+                    }
+                  },
+                ),
+                () => MockClient.streaming(
+                  (_, _) async => http.StreamedResponse(
+                    Stream.value(bytes),
+                    200,
+                    contentLength: bytes.length,
+                  ),
+                ),
+              )
+              .timeout(const Duration(seconds: 5));
+
+      await expectLater(download(progress: true), throwsA(same(failure)));
+      await expectLater(download(status: true), throwsA(same(failure)));
+      expect(Directory('${temp.path}/anigen-update').listSync(), isEmpty);
+      expect(await (await download()).readAsBytes(), bytes);
+    },
+  );
+
+  group('parseWhatsChanged', () {
+    test(
+      'extracts only the Whats Changed section and cleans GitHub PR lines',
+      () {
+        const body = '''
+**Android:** the `arm64-v8a` APK, for 64-bit phones and tablets.
+**Windows:** run the `setup.exe`. SmartScreen may warn.
+**macOS:** open the `.dmg` and drag Anigen to Applications.
+
+
+## What's Changed
+* Performance, update progress/popup, scraper host primitives, and QoL improvements by @ruck-syu in https://github.com/ruck-syu/Anigen/pull/34
+* Added **Android TV** support with `armeabi-v7a` builds (#35)
+
+
+## New Contributors
+* @alice made their first contribution in https://github.com/ruck-syu/Anigen/pull/35
+
+**Full Changelog**: https://github.com/ruck-syu/Anigen/compare/v1.6.7...v1.6.8
+''';
+
+        final items = parseWhatsChanged(body);
+        expect(items, const [
+          ReleaseNoteItem(
+            kind: ReleaseNoteKind.bullet,
+            text:
+                'Performance, update progress/popup, scraper host primitives, and QoL improvements',
+            tag: '#34',
+          ),
+          ReleaseNoteItem(
+            kind: ReleaseNoteKind.bullet,
+            text: 'Added **Android TV** support with `armeabi-v7a` builds',
+            tag: '#35',
+          ),
+        ]);
+      },
+    );
+
+    test('returns empty when release only has install instructions', () {
+      const body = '''
+**Android and Android TV:** use the `arm64-v8a` APK.
+**Windows:** run the `setup.exe`.
+**macOS:** open the `.dmg`.
+
+**Full Changelog**: https://github.com/ruck-syu/Anigen/compare/v1.6.6...v1.6.7
+''';
+      expect(parseWhatsChanged(body), isEmpty);
+    });
+
+    test('preserves subheadings and nested bullets inside Whats Changed', () {
+      const body = '''
+## What's Changed
+### Features
+* First feature by @user in https://github.com/ruck-syu/Anigen/pull/10
+  - Nested detail
+### Fixes
+- Fixed a crash
+''';
+      expect(parseWhatsChanged(body), const [
+        ReleaseNoteItem(kind: ReleaseNoteKind.heading, text: 'Features'),
+        ReleaseNoteItem(
+          kind: ReleaseNoteKind.bullet,
+          text: 'First feature',
+          tag: '#10',
+        ),
+        ReleaseNoteItem(
+          kind: ReleaseNoteKind.bullet,
+          text: 'Nested detail',
+          indent: 1,
+        ),
+        ReleaseNoteItem(kind: ReleaseNoteKind.heading, text: 'Fixes'),
+        ReleaseNoteItem(kind: ReleaseNoteKind.bullet, text: 'Fixed a crash'),
+      ]);
+    });
+  });
 
   group('UpdateNotice', () {
     const skippedKey = 'update_skipped_version';
@@ -351,114 +753,270 @@ void main() {
   });
 
   group('UpdateDialog', () {
-    testWidgets('shows every stage and keeps progress below scrollable notes', (
-      tester,
-    ) async {
-      await tester.binding.setSurfaceSize(const Size(320, 640));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      const mb = 1024 * 1024;
-      final download = Completer<File>();
-      final install = Completer<void>();
-      late void Function(UpdateDownloadProgress) report;
-      final package = File('app.dmg');
-      await _showUpdateDialog(
-        tester,
-        UpdateDialog(
-          release: AppRelease(
-            version: _release.version,
-            name: _release.name,
-            notes: 'Release notes\n' * 100,
-            pageUrl: _release.pageUrl,
-            downloadUrl: _release.downloadUrl,
-            downloadSize: 45 * mb,
+    testWidgets(
+      'formats only Whats Changed and keeps action buttons horizontal',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        const githubBody = '''
+**Android:** the `arm64-v8a` APK, for 64-bit phones and tablets.
+**Windows:** run the `setup.exe`.
+**macOS:** open the `.dmg` and drag Anigen to Applications.
+
+## What's Changed
+* Faster startup and **cleaner** updater UI by @ruck-syu in https://github.com/ruck-syu/Anigen/pull/34
+
+## New Contributors
+* @someone made their first contribution
+
+**Full Changelog**: https://github.com/ruck-syu/Anigen/compare/v1.6.7...v1.6.8
+''';
+        await _showUpdateDialog(
+          tester,
+          UpdateDialog(
+            release: AppRelease(
+              version: _release.version,
+              name: _release.name,
+              notes: githubBody,
+              pageUrl: _release.pageUrl,
+              downloadUrl: _release.downloadUrl,
+              downloadSize: 45 * 1024 * 1024,
+            ),
+            onSkip: () {},
           ),
-          canInstall: () async => true,
-          download: (_, {onStatus}) {
-            report = onStatus!;
-            return download.future;
-          },
-          install: (file) {
-            expect(file, package);
-            return install.future;
-          },
-        ),
-      );
+        );
 
-      double? barValue() => tester
-          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
-          .value;
+        expect(find.text("WHAT'S CHANGED"), findsOneWidget);
+        expect(find.textContaining('Faster startup'), findsOneWidget);
+        expect(find.text('#34'), findsOneWidget);
+        // Install boilerplate, contributors, and raw GitHub URLs are hidden.
+        expect(find.textContaining('SmartScreen'), findsNothing);
+        expect(find.textContaining('setup.exe'), findsNothing);
+        expect(find.textContaining('New Contributors'), findsNothing);
+        expect(find.textContaining('Full Changelog'), findsNothing);
+        expect(find.textContaining('https://github.com'), findsNothing);
 
-      expect(find.text('skip version'), findsNothing);
-      await tester.tap(find.byType(FilledButton));
-      await tester.pump();
-      expect(find.text('preparing download...'), findsOneWidget);
-      expect(barValue(), isNull);
-      expect(
-        tester.widget<FilledButton>(find.byType(FilledButton)).enabled,
-        isFalse,
-      );
-      for (final button in tester.widgetList<TextButton>(
-        find.descendant(
-          of: find.byType(UpdateDialog),
-          matching: find.byType(TextButton),
-        ),
-      )) {
-        expect(button.enabled, isFalse);
-      }
-      await tester.binding.handlePopRoute();
-      await tester.pump();
-      expect(find.byType(UpdateDialog), findsOneWidget);
+        // Secondary buttons sit on a single horizontal row, not stacked.
+        final laterCenter = tester.getCenter(find.text('later'));
+        final skipCenter = tester.getCenter(find.text('skip version'));
+        final releaseCenter = tester.getCenter(find.text('release page'));
+        expect(skipCenter.dy, closeTo(laterCenter.dy, 2.0));
+        expect(releaseCenter.dy, closeTo(laterCenter.dy, 2.0));
+        expect(skipCenter.dx, greaterThan(laterCenter.dx));
+        expect(releaseCenter.dx, greaterThan(skipCenter.dx));
+      },
+    );
 
-      report(
-        UpdateDownloadProgress(
-          stage: UpdateDownloadStage.downloading,
-          receivedBytes: (18.9 * mb).round(),
-          totalBytes: 45 * mb,
-        ),
-      );
-      await tester.pump();
-      final label = find.text('downloading 41% · 18.9 MB / 45.0 MB');
-      final notes = find.byType(SingleChildScrollView);
-      expect(barValue(), closeTo(0.42, 0.001));
-      expect(
-        tester.getTopLeft(label).dy,
-        greaterThan(tester.getBottomLeft(notes).dy),
-      );
-      final beforeScroll = tester.getRect(label);
-      await tester.drag(notes, const Offset(0, -200));
-      await tester.pump();
-      expect(
-        tester.state<ScrollableState>(find.byType(Scrollable)).position.pixels,
-        greaterThan(0),
-      );
-      expect(tester.getRect(label), beforeScroll);
+    testWidgets(
+      'turns the update button into a pinned progress bar across every stage',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(320, 440));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        const mb = 1024 * 1024;
+        final download = Completer<File>();
+        final install = Completer<void>();
+        late void Function(UpdateDownloadProgress) report;
+        final package = File('app.dmg');
+        await _showUpdateDialog(
+          tester,
+          UpdateDialog(
+            release: AppRelease(
+              version: _release.version,
+              name: _release.name,
+              notes: 'Release notes\n' * 100,
+              pageUrl: _release.pageUrl,
+              downloadUrl: _release.downloadUrl,
+              downloadSize: 45 * mb,
+            ),
+            canInstall: () async => true,
+            download: (_, {onStatus, cancelToken}) {
+              report = onStatus!;
+              return download.future;
+            },
+            install: (file) {
+              expect(file, package);
+              return install.future;
+            },
+          ),
+        );
 
-      report(
-        const UpdateDownloadProgress(
-          stage: UpdateDownloadStage.verifying,
-          receivedBytes: 45 * mb,
-          totalBytes: 45 * mb,
-        ),
-      );
-      await tester.pump();
-      expect(find.text('verifying checksum...'), findsOneWidget);
-      expect(barValue(), isNull);
+        double? barValue() => tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value;
 
-      download.complete(package);
-      await tester.pump();
-      expect(
-        find.text(
-          AppUpdate.restartsOnInstall
-              ? 'installing and restarting...'
-              : 'installing...',
-        ),
-        findsOneWidget,
+        expect(find.text('skip version'), findsNothing);
+        final updateRect = tester.getRect(find.byType(FilledButton));
+        await tester.tap(find.byType(FilledButton));
+        await tester.pump();
+        expect(find.text('preparing download...'), findsOneWidget);
+        expect(barValue(), isNull);
+        // The progress bar replaces the update button in-place.
+        expect(find.byType(FilledButton), findsNothing);
+        final progressRect = tester.getRect(
+          find.byType(LinearProgressIndicator),
+        );
+        expect(progressRect.width, closeTo(updateRect.width, 2.0));
+        expect(progressRect.height, greaterThanOrEqualTo(48.0));
+
+        // Cancel button is enabled while downloading/preparing.
+        final cancelButton = tester.widget<TextButton>(
+          find.widgetWithText(TextButton, 'cancel'),
+        );
+        expect(cancelButton.enabled, isTrue);
+
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(find.byType(UpdateDialog), findsOneWidget);
+
+        report(
+          UpdateDownloadProgress(
+            stage: UpdateDownloadStage.downloading,
+            receivedBytes: (18.9 * mb).round(),
+            totalBytes: 45 * mb,
+          ),
+        );
+        await tester.pump();
+        final label = find.text('downloading 41% · 18.9 MB / 45.0 MB');
+        final notes = find.byType(SingleChildScrollView);
+        expect(barValue(), closeTo(0.42, 0.001));
+        expect(
+          tester.getTopLeft(label).dy,
+          greaterThan(tester.getBottomLeft(notes).dy),
+        );
+        final beforeScroll = tester.getRect(label);
+        await tester.drag(notes, const Offset(0, -200));
+        await tester.pump();
+        expect(
+          tester
+              .state<ScrollableState>(find.byType(Scrollable))
+              .position
+              .pixels,
+          greaterThan(0),
+        );
+        expect(tester.getRect(label), beforeScroll);
+
+        report(
+          const UpdateDownloadProgress(
+            stage: UpdateDownloadStage.verifying,
+            receivedBytes: 45 * mb,
+            totalBytes: 45 * mb,
+          ),
+        );
+        await tester.pump();
+        expect(find.text('verifying checksum...'), findsOneWidget);
+        expect(barValue(), isNull);
+
+        download.complete(package);
+        await tester.pump();
+        expect(
+          find.text(
+            AppUpdate.restartsOnInstall
+                ? 'installing and restarting...'
+                : 'installing...',
+          ),
+          findsOneWidget,
+        );
+        expect(barValue(), isNull);
+        expect(
+          tester
+              .widget<TextButton>(find.widgetWithText(TextButton, 'cancel'))
+              .enabled,
+          isFalse,
+        );
+        install.complete();
+        await tester.pumpAndSettle();
+        expect(find.byType(UpdateDialog), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'cancel stops an in-progress download cleanly and lets the user retry',
+      (tester) async {
+        var installCalled = false;
+        var attempts = 0;
+        await _showUpdateDialog(
+          tester,
+          UpdateDialog(
+            release: _release,
+            canInstall: () async => true,
+            download: (_, {onStatus, cancelToken}) {
+              attempts++;
+              final completer = Completer<File>();
+              cancelToken?.addListener(() {
+                if (!completer.isCompleted) {
+                  completer.completeError(const UpdateCancelledException());
+                }
+              });
+              onStatus!(
+                const UpdateDownloadProgress(
+                  stage: UpdateDownloadStage.downloading,
+                  receivedBytes: 5 * 1024 * 1024,
+                  totalBytes: 20 * 1024 * 1024,
+                ),
+              );
+              return completer.future;
+            },
+            install: (_) async => installCalled = true,
+          ),
+        );
+
+        await tester.tap(find.byType(FilledButton));
+        await tester.pump();
+        expect(find.text('downloading 25% · 5.0 MB / 20.0 MB'), findsOneWidget);
+        expect(find.text('cancel'), findsOneWidget);
+
+        await tester.tap(find.text('cancel'));
+        await tester.pumpAndSettle();
+
+        expect(attempts, 1);
+        expect(installCalled, isFalse);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(find.byType(FilledButton), findsOneWidget);
+        expect(find.text('update download cancelled'), findsNothing);
+        expect(find.text('later'), findsOneWidget);
+
+        await tester.tap(find.text('later'));
+        await tester.pumpAndSettle();
+        expect(find.byType(UpdateDialog), findsNothing);
+      },
+    );
+
+    for (final height in [280.0, 360.0]) {
+      testWidgets(
+        'long errors leave retry and later reachable at height $height',
+        (tester) async {
+          await tester.binding.setSurfaceSize(Size(640, height));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          var attempts = 0;
+          await _showUpdateDialog(
+            tester,
+            UpdateDialog(
+              release: _release,
+              canInstall: () async => true,
+              download: (_, {onStatus, cancelToken}) async {
+                attempts++;
+                throw Exception('network failure ' * 100);
+              },
+            ),
+          );
+          for (var attempt = 1; attempt <= 2; attempt++) {
+            final update = find.byType(FilledButton);
+            await tester.ensureVisible(update);
+            await tester.tap(update);
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull);
+            expect(attempts, attempt);
+            expect(find.textContaining('network failure'), findsOneWidget);
+          }
+          await tester.ensureVisible(find.text('later'));
+          await tester.tap(find.text('later'));
+          await tester.pumpAndSettle();
+          expect(find.byType(UpdateDialog), findsNothing);
+        },
       );
-      expect(barValue(), isNull);
-      install.complete();
-      await tester.pumpAndSettle();
-      expect(find.byType(UpdateDialog), findsNothing);
-    });
+    }
 
     testWidgets(
       'shows bytes without a total and recovers from download errors',
@@ -469,7 +1027,7 @@ void main() {
           UpdateDialog(
             release: _release,
             canInstall: () async => true,
-            download: (_, {onStatus}) {
+            download: (_, {onStatus, cancelToken}) {
               onStatus!(
                 UpdateDownloadProgress(
                   stage: UpdateDownloadStage.downloading,
@@ -537,7 +1095,7 @@ void main() {
                       ),
                       onSkip: () {},
                       canInstall: () async => true,
-                      download: (_, {onStatus}) {
+                      download: (_, {onStatus, cancelToken}) {
                         report = onStatus!;
                         return download.future;
                       },

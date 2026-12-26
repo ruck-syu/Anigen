@@ -9,6 +9,8 @@ import 'package:anigen/services/anilist_account.dart';
 import 'package:anigen/services/app_update.dart';
 import 'package:anigen/services/episode_alerts.dart';
 import 'package:anigen/services/library_store.dart';
+import 'package:anigen/tv/tv_app.dart';
+import 'package:anigen/tv/tv_platform.dart';
 import 'package:anigen/widgets/app_intro.dart';
 import 'package:anigen/theme.dart';
 
@@ -49,11 +51,23 @@ void main() async {
     ),
   );
 
-  runApp(const AnigenApp());
+  await TvPlatform.detect();
+  if (TvPlatform.isTv) {
+    // Low-RAM TVs leave swap nearly full once decoded artwork crosses 100 MB.
+    PaintingBinding.instance.imageCache
+      ..maximumSize = 150
+      ..maximumSizeBytes = 40 << 20;
+  }
+  final messenger = AnigenApp._messengerKey;
+  runApp(
+    TvPlatform.isTv
+        ? TvApp(scaffoldMessengerKey: messenger)
+        : const AnigenApp(),
+  );
   if (AppUpdate.isSupported) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       AppUpdate.onInstallFailed = (message) {
-        AnigenApp._messengerKey.currentState?.showSnackBar(
+        messenger.currentState?.showSnackBar(
           SnackBar(content: Text('update failed: $message')),
         );
       };
