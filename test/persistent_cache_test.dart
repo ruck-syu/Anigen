@@ -197,6 +197,8 @@ void main() {
           freshUntil: until,
           keepUntil: until,
         );
+        // Ensure distinct coarse filesystem mtimes (e.g. Linux ext4 jiffies).
+        await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       now = now.add(const Duration(hours: 1));
       expect(await cache.read('a'), isNotNull); // a is now the most recent
